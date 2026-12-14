@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { NeuralMindSnapshot } from '../src/rl/v2/policyController';
+import { InfoTooltip } from './InfoTooltip';
 
 interface NeuralMindOverlayProps {
   mind: NeuralMindSnapshot | null;
@@ -205,7 +206,10 @@ export function NeuralMindOverlay({ mind }: NeuralMindOverlayProps) {
         {showInternals && (
           <div className="mt-1.5 space-y-1.5">
             <div className="flex items-center justify-between text-[9px] font-semibold uppercase tracking-wider text-slate-400">
-              <span>MoE Motor Experts</span>
+              <span className="inline-flex items-center gap-1">
+                <span>MoE Motor Experts</span>
+                <InfoTooltip term="moe_experts" />
+              </span>
               <span className="font-mono text-amber-300 tabular-nums">
                 Active: E{mind.dominantExpert + 1}
               </span>

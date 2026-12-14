@@ -3,6 +3,7 @@
 
 import type { ConflictLevelSelection } from '../../sim/bioEconomics';
 import type { ArenaId, MorphologyProfile, RulesetId, WeaponPresetId } from '../../sim/types';
+import type { Glicko2Rating } from '../glicko2';
 import type { HighlightReplayPacket } from '../highlights';
 import type { HeldOutBotId } from '../policyController';
 import type { PerturbationStressResult, ProbeSuiteResult } from '../probeTask';
@@ -179,6 +180,7 @@ export interface HallOfFameEntry {
 export interface GenerationMetrics {
   generation: number;
   elo: number;
+  rd?: number;
   blueElo?: number;
   meanFitness: number;
   bestFitness: number;
@@ -212,8 +214,10 @@ export interface TrainerSnapshot {
   isRunningTournament: boolean;
   generation: number;
   championElo: number;
+  championGlicko?: Glicko2Rating;
   bestElo: number;
   blueChampionElo: number;
+  blueChampionGlicko?: Glicko2Rating;
   blueBestElo: number;
   paramCount: number;
   activeStage: 'warm_start' | 'league_self_play';

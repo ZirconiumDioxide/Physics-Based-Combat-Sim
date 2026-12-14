@@ -9,6 +9,13 @@ import {
   type HeldOutBotId,
   NeuralPolicyController,
 } from '../policyController';
+import {
+  conservativeRating,
+  ensureGlicko2,
+  type Glicko2Match,
+  type Glicko2Rating,
+  updateGlicko2,
+} from '../glicko2';
 import type { TrainerSimEnv } from './types';
 import type { RL2PolicyJSON } from '../v2/network';
 import { RL2PolicyController } from '../v2/policyController';
@@ -20,6 +27,7 @@ export interface TournamentEntrant {
   loadout: WeaponPresetId;
   rulesetId: RulesetId;
   elo: number;
+  glicko?: Glicko2Rating;
   weights?: number[];
   rl2Policy?: RL2PolicyJSON;
   botId?: HeldOutBotId;
@@ -61,6 +69,8 @@ export interface TournamentStanding {
   doubleHits: number;
   winRatePct: number;
   tournamentElo: number;
+  glicko: Glicko2Rating;
+  conservativeRating: number;
   avgDamageDiff: number;
 }
 
@@ -193,7 +203,9 @@ export function runTournamentMatchTask(
 }
 
 /**
- * Assembles the color-coded NxN Pairwise Payoff Matrix & live Tournament Elo standings.
+ * Assembles the color-coded NxN Pairwise Payoff Matrix & live Glicko-2 Tournament standings.
+ * Preserves exact antisymmetric winRates[i][j] + winRates[j][i] = 100 and ranks standings by
+ * conservativeRating(glicko) = rating - 2 * RD.
  */
 export function assembleTournamentPayoffMatrix(
   entrants: TournamentEntrant[],
@@ -205,16 +217,20 @@ export function assembleTournamentPayoffMatrix(
     Array.from({ length: n }, () => null),
   );
 
-  const stats = entrants.map((e) => ({
-    entrant: e,
-    wins: 0,
-    losses: 0,
-    draws: 0,
-    doubleHits: 0,
-    elo: e.elo || 1000,
-    dmgDiffSum: 0,
-    matchCount: 0,
-  }));
+  const stats = entrants.map((e) => {
+    const initialGlicko = ensureGlicko2(e.glicko, e.elo || 1000);
+    return {
+      entrant: e,
+      wins: 0,
+      losses: 0,
+      draws: 0,
+      doubleHits: 0,
+      initialGlicko,
+      matches: [] as Glicko2Match[],
+      dmgDiffSum: 0,
+      matchCount: 0,
+    };
+  });
 
   let totalBouts = 0;
   for (const res of results) {
@@ -222,8 +238,9 @@ export function assembleTournamentPayoffMatrix(
     const redScoreRate = (res.redWins + 0.5 * res.draws) / Math.max(1, res.boutsRun);
     const blueScoreRate = (res.blueWins + 0.5 * res.draws) / Math.max(1, res.boutsRun);
 
-    winRates[res.redIdx][res.blueIdx] = Math.round(redScoreRate * 100);
-    winRates[res.blueIdx][res.redIdx] = Math.round(blueScoreRate * 100);
+    const redPct = Math.round(redScoreRate * 100);
+    winRates[res.redIdx][res.blueIdx] = redPct;
+    winRates[res.blueIdx][res.redIdx] = 100 - redPct;
 
     const sRed = stats[res.redIdx];
     const sBlue = stats[res.blueIdx];
@@ -241,16 +258,31 @@ export function assembleTournamentPayoffMatrix(
     sBlue.dmgDiffSum += res.avgDamageBlue - res.avgDamageRed;
     sBlue.matchCount++;
 
-    // Elo update across matchup
-    const expectedRed = 1 / (1 + Math.pow(10, (sBlue.elo - sRed.elo) / 400));
-    const k = 28;
-    sRed.elo += k * (redScoreRate - expectedRed);
-    sBlue.elo += k * (blueScoreRate - (1 - expectedRed));
+    // Expand bout outcomes into individual Glicko-2 match observations for accurate RD reduction
+    for (let k = 0; k < res.redWins; k++) {
+      sRed.matches.push({ opponent: sBlue.initialGlicko, score: 1 });
+      sBlue.matches.push({ opponent: sRed.initialGlicko, score: 0 });
+    }
+    for (let k = 0; k < res.blueWins; k++) {
+      sRed.matches.push({ opponent: sBlue.initialGlicko, score: 0 });
+      sBlue.matches.push({ opponent: sRed.initialGlicko, score: 1 });
+    }
+    for (let k = 0; k < res.draws; k++) {
+      sRed.matches.push({ opponent: sBlue.initialGlicko, score: 0.5 });
+      sBlue.matches.push({ opponent: sRed.initialGlicko, score: 0.5 });
+    }
+    // Fallback if boutsRun > 0 but individual counts were fractional/zero
+    if (res.redWins + res.blueWins + res.draws === 0 && res.boutsRun > 0) {
+      sRed.matches.push({ opponent: sBlue.initialGlicko, score: redScoreRate });
+      sBlue.matches.push({ opponent: sRed.initialGlicko, score: blueScoreRate });
+    }
   }
 
   const standings: TournamentStanding[] = stats
     .map((s) => {
       const games = Math.max(1, s.wins + s.losses + s.draws);
+      const updatedGlicko = updateGlicko2(s.initialGlicko, s.matches);
+      const cons = Math.round(conservativeRating(updatedGlicko));
       return {
         entrantId: s.entrant.id,
         name: s.entrant.name,
@@ -261,12 +293,19 @@ export function assembleTournamentPayoffMatrix(
         draws: s.draws,
         doubleHits: s.doubleHits,
         winRatePct: Math.round(((s.wins + 0.5 * s.draws) / games) * 100),
-        tournamentElo: Math.round(s.elo),
+        tournamentElo: Math.round(updatedGlicko.rating),
+        glicko: updatedGlicko,
+        conservativeRating: cons,
         avgDamageDiff:
           s.matchCount > 0 ? Number((s.dmgDiffSum / s.matchCount).toFixed(1)) : 0,
       };
     })
-    .sort((a, b) => b.tournamentElo - a.tournamentElo || b.winRatePct - a.winRatePct);
+    .sort(
+      (a, b) =>
+        b.conservativeRating - a.conservativeRating ||
+        b.tournamentElo - a.tournamentElo ||
+        b.winRatePct - a.winRatePct,
+    );
 
   return {
     entrants,

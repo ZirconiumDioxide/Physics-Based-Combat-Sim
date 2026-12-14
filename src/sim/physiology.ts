@@ -531,8 +531,9 @@ export function createPhysiologyState(
 
 /**
  * Hill-type active force-velocity multiplier f_v(q_dot).
- * Concentric (same sign as active torque): decays hyperbolically toward 0.14 as |q_dot| -> vMax.
- * Eccentric (opposing velocity / braking): smoothly rises up to 1.18 for realistic parry resistance.
+ * Concentric (desiredTorque · angVel > 0): decays hyperbolically toward 0.14 as |q_dot| -> vMax.
+ * Eccentric (desiredTorque · angVel < 0, opposing velocity / braking): rises smoothly 1.0 -> 1.22x
+ * for realistic defensive parry resistance and impact absorption.
  */
 export function computeHillForceVelocity(
   concentricSpeedRadS: number,
@@ -545,8 +546,8 @@ export function computeHillForceVelocity(
     const hill = (1 - vNorm) / (1 + 0.85 * vNorm);
     return clamp(0.14 + 0.86 * hill, 0.14, 1.0);
   }
-  const eccNorm = clamp(-concentricSpeedRadS / safeVMax, 0, 1.0);
-  return 1.0 + 0.18 * (eccNorm / (0.35 + eccNorm));
+  const eccNorm = clamp(-concentricSpeedRadS / safeVMax, 0, 1.25);
+  return clamp(1.0 + 0.22 * (eccNorm / (0.28 + eccNorm)), 1.0, 1.22);
 }
 
 /**

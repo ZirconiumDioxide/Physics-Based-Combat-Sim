@@ -40,6 +40,7 @@ import type {
   RulesetId,
   WeaponPresetId,
 } from '../src/sim/types';
+import { InfoTooltip } from './InfoTooltip';
 
 export interface SandboxControlsState {
   rulesetId: RulesetId;
@@ -225,9 +226,10 @@ export function MatchSetupDrawer({
           <div className="flex flex-col gap-1">
             <label
               htmlFor="select-ruleset"
-              className="text-[11px] font-medium text-slate-300"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300"
             >
-              Ruleset
+              <span>Ruleset</span>
+              <InfoTooltip term="afterblow_window" testId="tooltip-ruleset" />
             </label>
             <select
               id="select-ruleset"
@@ -268,6 +270,10 @@ export function MatchSetupDrawer({
                 className="h-3.5 w-3.5 accent-amber-400 cursor-pointer"
               />
               <span>Allow Escalation</span>
+              <InfoTooltip
+                term="dynamic_escalation"
+                testId="tooltip-escalation"
+              />
             </label>
           </div>
         </div>
@@ -577,10 +583,26 @@ export function MatchSetupDrawer({
                 ).map(([label, key, step, unit]) => {
                   const bounds = MORPHOLOGY_BOUNDS[key];
                   const val = activeMorph[key];
+                  const tipTerm =
+                    key === 'vo2Max'
+                      ? 'vo2_max'
+                      : key === 'boneFragility'
+                        ? 'bone_fragility'
+                        : key === 'reactionDelayMs'
+                          ? 'reaction_delay'
+                          : undefined;
                   return (
                     <div key={key} className="flex flex-col gap-0.5">
                       <div className="flex justify-between text-[10px]">
-                        <span className="text-slate-400">{label}</span>
+                        <span className="inline-flex items-center gap-1 text-slate-400">
+                          <span>{label}</span>
+                          {tipTerm && (
+                            <InfoTooltip
+                              term={tipTerm}
+                              testId={`tooltip-morph-${key}`}
+                            />
+                          )}
+                        </span>
                         <span className="font-mono tabular-nums text-amber-300">
                           {unit === 'ms'
                             ? `${Math.round(val)} ms`

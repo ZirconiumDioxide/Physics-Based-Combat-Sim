@@ -91,6 +91,10 @@ import type { ArenaDeploySlot, DeployedSlotInfo } from './CastPanel';
 import { CastReplaysDrawer } from './CastReplaysDrawer';
 import { DebugDrawer } from './DebugDrawer';
 import {
+  EnergyMetricsOverlay,
+  type EnergyHistorySample,
+} from './EnergyMetricsOverlay';
+import {
   type ActiveDrawer,
   HudOverlay,
   type HudSnapshot,
@@ -101,6 +105,7 @@ import {
 } from './MatchSetupDrawer';
 import { NeuralMindOverlay } from './NeuralMindOverlay';
 import { ShowcaseBar } from './ShowcaseBar';
+import { TitleScreen } from './TitleScreen';
 import { TrainingPanel } from './TrainingPanel';
 
 function calloutColorClass(type: HitType): string {
@@ -346,6 +351,11 @@ export function CombatSandbox() {
   const [showcasesOpen, setShowcasesOpen] = useState(false);
   const [activeShowcaseId, setActiveShowcaseId] =
     useState<ShowcasePresetId | null>('sword_duel');
+  const [showTitleScreen, setShowTitleScreen] = useState(true);
+  const [showEnergyOverlay, setShowEnergyOverlay] = useState(false);
+  const [energyHistory, setEnergyHistory] = useState<
+    Record<string, EnergyHistorySample[]>
+  >({});
   const [showOnboardingHint, setShowOnboardingHint] = useState(true);
   const [broadcastMode, setBroadcastMode] = useState(false);
   const [broadcastHintVisible, setBroadcastHintVisible] = useState(false);
@@ -373,6 +383,10 @@ export function CombatSandbox() {
   // Live mutable refs so the 60Hz/240Hz loop never restarts on React state updates
   const pausedRef = useRef(false);
   const turboModeRef = useRef(false);
+  const showTitleScreenRef = useRef(true);
+  const showEnergyOverlayRef = useRef(false);
+  const energyHistoryRef = useRef<Record<string, EnergyHistorySample[]>>({});
+  const lastEnergySimTimeRef = useRef(0);
   const deployedProfilesRef = useRef<
     Partial<Record<ArenaDeploySlot, CharacterProfile>>
   >({});
@@ -386,6 +400,24 @@ export function CombatSandbox() {
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
+
+  useEffect(() => {
+    showTitleScreenRef.current = showTitleScreen;
+    rendererRef.current?.setTitleOrbitMode(showTitleScreen);
+  }, [showTitleScreen, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    document.body.dataset.state = showTitleScreen
+      ? 'title'
+      : paused
+        ? 'paused'
+        : 'playing';
+  }, [ready, showTitleScreen, paused]);
+
+  useEffect(() => {
+    showEnergyOverlayRef.current = showEnergyOverlay;
+  }, [showEnergyOverlay]);
 
   useEffect(() => {
     turboModeRef.current = turboMode;
@@ -412,12 +444,12 @@ export function CombatSandbox() {
     activeReplayRef.current = activeReplay;
   }, [activeReplay]);
 
-  // Auto-fade the 1-line onboarding hint after 9 seconds on first visit
+  // Auto-fade the 1-line onboarding hint 9 seconds after entering the Arena
   useEffect(() => {
-    if (!showOnboardingHint) return;
+    if (!showOnboardingHint || showTitleScreen) return;
     const timer = window.setTimeout(() => setShowOnboardingHint(false), 9000);
     return () => window.clearTimeout(timer);
-  }, [showOnboardingHint]);
+  }, [showOnboardingHint, showTitleScreen]);
 
   // Brief 2-second corner hint auto-fade when entering Clean Broadcast Mode (H)
   useEffect(() => {
@@ -676,14 +708,23 @@ export function CombatSandbox() {
           world.dispose();
           return;
         }
+        const autoStart =
+          new URLSearchParams(window.location.search).get('autostart') === '1';
+        if (autoStart) {
+          showTitleScreenRef.current = false;
+          setShowTitleScreen(false);
+        }
         renderer = new CombatRenderer(container);
         renderer.setForceVectorsVisible(INITIAL_CONTROLS.forceVectors);
         renderer.setInjuryTintVisible(INITIAL_CONTROLS.limbInjuryTint);
         renderer.setVerboseCallouts(INITIAL_CONTROLS.verboseCallouts);
+        renderer.setTitleOrbitMode(showTitleScreenRef.current);
         worldRef.current = world;
         rendererRef.current = renderer;
         setReady(true);
-        document.body.dataset.state = 'playing';
+        document.body.dataset.state = showTitleScreenRef.current
+          ? 'title'
+          : 'playing';
 
         const stepDt = world.getFixedDt();
         let lastTime = performance.now();
@@ -783,6 +824,38 @@ export function CombatSandbox() {
             });
             setCallouts(projectedCallouts);
 
+            // Track ~8s rolling MET/power sparkline history per active fighter at 10Hz
+            if (snap.simTime < lastEnergySimTimeRef.current - 0.2) {
+              energyHistoryRef.current = {};
+            }
+            lastEnergySimTimeRef.current = snap.simTime;
+            const activeFighters =
+              snap.fighters && snap.fighters.length > 0
+                ? snap.fighters
+                : [snap.red, snap.blue];
+            for (const f of activeFighters) {
+              const bio = f.bioenergetics;
+              const sample: EnergyHistorySample = {
+                simTime: snap.simTime,
+                met: bio?.instantMET ?? 1,
+                ceilingMet: Math.max(1, (bio?.effectiveVo2Max ?? 48) / 3.5),
+                metabolicWatts: bio?.metabolicWatts ?? (bio?.basalWatts ?? 90),
+              };
+              const prevList = energyHistoryRef.current[f.id] ?? [];
+              prevList.push(sample);
+              if (prevList.length > 80) {
+                prevList.splice(0, prevList.length - 80);
+              }
+              energyHistoryRef.current[f.id] = prevList;
+            }
+            if (showEnergyOverlayRef.current) {
+              const nextHistory: Record<string, EnergyHistorySample[]> = {};
+              for (const f of activeFighters) {
+                nextHistory[f.id] = [...(energyHistoryRef.current[f.id] ?? [])];
+              }
+              setEnergyHistory(nextHistory);
+            }
+
             // Sample live RL 2.0 Neural Mind telemetry at 10Hz (zero 60Hz React overhead)
             const redCtrl = world.getController('red');
             const blueCtrl = world.getController('blue');
@@ -825,7 +898,14 @@ export function CombatSandbox() {
     };
   }, []);
 
+  const clearEnergyHistory = useCallback(() => {
+    energyHistoryRef.current = {};
+    lastEnergySimTimeRef.current = 0;
+    setEnergyHistory({});
+  }, []);
+
   const handleResetBout = useCallback(() => {
+    clearEnergyHistory();
     if (activeReplayRef.current) {
       const replay = activeReplayRef.current;
       worldRef.current?.reset(replay.episodeSeed, true);
@@ -837,7 +917,7 @@ export function CombatSandbox() {
     worldRef.current?.resetBout(true);
     rendererRef.current?.resetVisualState();
     setCallouts([]);
-  }, []);
+  }, [clearEnergyHistory]);
 
   const handleSelectShowcase = useCallback(
     (preset: ShowcasePreset) => {
@@ -901,6 +981,7 @@ export function CombatSandbox() {
 
       world.resetBout(true);
       rendererRef.current?.resetVisualState();
+      clearEnergyHistory();
       setCallouts([]);
       pausedRef.current = false;
       setPaused(false);
@@ -933,8 +1014,68 @@ export function CombatSandbox() {
         blueConflictLevel: preset.blueConflictLevel,
       }));
     },
-    [controls.redManualOnly, stopClipRecording],
+    [clearEnergyHistory, controls.redManualOnly, stopClipRecording],
   );
+
+  const handleEnterArena = useCallback(() => {
+    showTitleScreenRef.current = false;
+    setShowTitleScreen(false);
+    setActiveDrawer('none');
+    setShowcasesOpen(false);
+    setPaused(false);
+  }, []);
+
+  const handleOpenAiLabFromTitle = useCallback(() => {
+    showTitleScreenRef.current = false;
+    setShowTitleScreen(false);
+    setShowOnboardingHint(false);
+    setShowcasesOpen(false);
+    setActiveDrawer('ai_lab');
+  }, []);
+
+  const handleOpenCastFromTitle = useCallback(() => {
+    showTitleScreenRef.current = false;
+    setShowTitleScreen(false);
+    setShowOnboardingHint(false);
+    setShowcasesOpen(false);
+    setActiveDrawer('cast_replays');
+  }, []);
+
+  const handleQuickLaunchFromTitle = useCallback(
+    (preset: ShowcasePreset) => {
+      showTitleScreenRef.current = false;
+      setShowTitleScreen(false);
+      setActiveDrawer('none');
+      setShowcasesOpen(false);
+      handleSelectShowcase(preset);
+    },
+    [handleSelectShowcase],
+  );
+
+  const handleReturnToTitle = useCallback(() => {
+    setActiveDrawer('none');
+    setShowcasesOpen(false);
+    setBroadcastMode(false);
+    setBroadcastHintVisible(false);
+    showTitleScreenRef.current = true;
+    setShowTitleScreen(true);
+    setPaused(false);
+  }, []);
+
+  const handleToggleEnergyOverlay = useCallback(() => {
+    setShowEnergyOverlay((prev) => {
+      const next = !prev;
+      showEnergyOverlayRef.current = next;
+      if (next) {
+        const seeded: Record<string, EnergyHistorySample[]> = {};
+        for (const [id, list] of Object.entries(energyHistoryRef.current)) {
+          seeded[id] = [...list];
+        }
+        setEnergyHistory(seeded);
+      }
+      return next;
+    });
+  }, []);
 
   const handleCycleSpeed = useCallback(() => {
     setControls((prev) => {
@@ -1008,6 +1149,7 @@ export function CombatSandbox() {
   }, []);
 
   const handleChangeArena = useCallback((id: ArenaId) => {
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1029,6 +1171,7 @@ export function CombatSandbox() {
   }, []);
 
   const handleChangeMatchFormat = useCallback((fmt: MatchFormat) => {
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1055,6 +1198,7 @@ export function CombatSandbox() {
   }, []);
 
   const handleChangeRedLoadout = useCallback((id: WeaponPresetId) => {
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1073,9 +1217,11 @@ export function CombatSandbox() {
     });
     worldRef.current?.reconfigure({ redLoadout: id }, true);
     rendererRef.current?.resetVisualState();
+    setCallouts([]);
   }, []);
 
   const handleChangeBlueLoadout = useCallback((id: WeaponPresetId) => {
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1094,10 +1240,12 @@ export function CombatSandbox() {
     });
     worldRef.current?.reconfigure({ blueLoadout: id }, true);
     rendererRef.current?.resetVisualState();
+    setCallouts([]);
   }, []);
 
   const handleChangeRedMorphology = useCallback((profile: MorphologyProfile) => {
     const cloned = cloneMorphology(profile);
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1116,10 +1264,12 @@ export function CombatSandbox() {
     });
     worldRef.current?.reconfigure({ redMorphology: cloned }, true);
     rendererRef.current?.resetVisualState();
+    setCallouts([]);
   }, []);
 
   const handleChangeBlueMorphology = useCallback((profile: MorphologyProfile) => {
     const cloned = cloneMorphology(profile);
+    setActiveShowcaseId(null);
     setActiveReplay(null);
     activeReplayRef.current = null;
     worldRef.current?.setAutoResetOnBoutEnd(true);
@@ -1138,9 +1288,11 @@ export function CombatSandbox() {
     });
     worldRef.current?.reconfigure({ blueMorphology: cloned }, true);
     rendererRef.current?.resetVisualState();
+    setCallouts([]);
   }, []);
 
   const handleChangeRedConflictLevel = useCallback((level: ConflictLevelSelection) => {
+    setActiveShowcaseId(null);
     setControls((prev) => ({ ...prev, redConflictLevel: level }));
     worldRef.current?.reconfigure({ redConflictLevel: level }, true);
     rendererRef.current?.resetVisualState();
@@ -1148,6 +1300,7 @@ export function CombatSandbox() {
   }, []);
 
   const handleChangeBlueConflictLevel = useCallback((level: ConflictLevelSelection) => {
+    setActiveShowcaseId(null);
     setControls((prev) => ({ ...prev, blueConflictLevel: level }));
     worldRef.current?.reconfigure({ blueConflictLevel: level }, true);
     rendererRef.current?.resetVisualState();
@@ -2055,13 +2208,20 @@ export function CombatSandbox() {
     [handleExitHighlight],
   );
 
-  // Global keyboard shortcuts (Space pause, R reset, H clean broadcast mode, L toggle RL lab, M mute, 1-5 test maneuvers)
+  // Global keyboard shortcuts (Enter/Space on Title Screen; Space pause, R reset, H clean broadcast mode, L toggle RL lab, M mute, 1-5 test maneuvers)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         document.activeElement &&
         ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)
       ) {
+        return;
+      }
+      if (showTitleScreenRef.current) {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          handleEnterArena();
+        }
         return;
       }
       if (e.code === 'Space') {
@@ -2091,18 +2251,22 @@ export function CombatSandbox() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    handleEnterArena,
     handleResetBout,
     handleToggleBroadcastMode,
     handleToggleMute,
     handleTriggerManeuver,
   ]);
 
-  const showFloatingTelemetry = controls.floatingTelemetry && !broadcastMode;
+  const showFloatingTelemetry =
+    controls.floatingTelemetry && !broadcastMode && !showTitleScreen;
 
   return (
     <main
       className="relative h-screen w-screen overflow-hidden bg-[#1a1f26]"
       data-ready={ready ? 'true' : 'false'}
+      data-title-screen={showTitleScreen ? 'true' : 'false'}
+      data-energy-overlay={showEnergyOverlay ? 'true' : 'false'}
       data-bout-phase={hud.boutPhase}
       data-ruleset={controls.rulesetId}
       data-arena={controls.arenaId}
@@ -2152,8 +2316,8 @@ export function CombatSandbox() {
         </div>
       )}
 
-      {/* Headless Turbo Mode Viewport Status Overlay (strictly hidden in H Clean Broadcast Mode!) */}
-      {ready && turboMode && !broadcastMode && (
+      {/* Headless Turbo Mode Viewport Status Overlay (strictly hidden in H Clean Broadcast Mode & Title Screen!) */}
+      {ready && turboMode && !broadcastMode && !showTitleScreen && (
         <div
           data-testid="turbo-mode-overlay"
           className="absolute inset-0 z-20 flex items-center justify-center bg-[#0f131a]/92 p-6"
@@ -2209,9 +2373,11 @@ export function CombatSandbox() {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Champ Elo</div>
+                <div className="text-[10px] text-slate-400">Glicko-2</div>
                 <div className="font-semibold text-amber-300">
-                  {activeTrainerSnap.championElo}
+                  {activeTrainerSnap.championGlicko
+                    ? `${Math.round(activeTrainerSnap.championGlicko.rating)} ± ${Math.round(activeTrainerSnap.championGlicko.rd)}`
+                    : activeTrainerSnap.championElo}
                 </div>
               </div>
               <div>
@@ -2282,34 +2448,53 @@ export function CombatSandbox() {
         </div>
       )}
 
-      {/* Clean 3-Zone Top HUD Bar (strictly hidden in H Clean Broadcast Mode!) */}
-      {!broadcastMode && (
+      {/* Clean 3-Zone Top HUD Bar (strictly hidden in H Clean Broadcast Mode & Title Screen!) */}
+      {!broadcastMode && !showTitleScreen && (
         <HudOverlay
           hud={hud}
           paused={paused}
           muted={muted}
           activeDrawer={activeDrawer}
           showNeuralMind={showNeuralMind}
+          showEnergyOverlay={showEnergyOverlay}
           hasNeuralMindData={Boolean(mindSnapshot)}
           rlTraining={activeTrainerSnap.isRunning}
           rlGeneration={activeTrainerSnap.generation}
           showHudBanners={controls.showHudBanners}
           isReplayActive={Boolean(activeReplay)}
+          onReturnToTitle={handleReturnToTitle}
           onSelectModeTab={handleSelectModeTab}
           onToggleNeuralMind={() => setShowNeuralMind((v) => !v)}
+          onToggleEnergyOverlay={handleToggleEnergyOverlay}
           onToggleMute={handleToggleMute}
           onToggleBroadcastMode={handleToggleBroadcastMode}
           onToggleDebugDrawer={() => handleToggleDrawer('debug')}
         />
       )}
 
-      {/* Toggleable Plain-English AI Mind Card (OFF by default, hidden in H Clean Broadcast Mode!) */}
-      {!broadcastMode && showNeuralMind && (
+      {/* Toggleable Plain-English AI Mind Card (OFF by default, hidden in H Clean Broadcast Mode & Title Screen!) */}
+      {!broadcastMode && !showTitleScreen && showNeuralMind && (
         <NeuralMindOverlay mind={mindSnapshot} />
       )}
 
+      {/* Optional Live Fighter Energy Consumption Overlay (OFF by default, hidden in H Clean Broadcast Mode & Title Screen!) */}
+      {!broadcastMode &&
+        !showTitleScreen &&
+        !turboMode &&
+        showEnergyOverlay && (
+          <EnergyMetricsOverlay
+            fighters={
+              hud.fighters && hud.fighters.length > 0
+                ? hud.fighters
+                : [hud.red, hud.blue]
+            }
+            historyByFighter={energyHistory}
+            stackOffsetForAiMind={showNeuralMind}
+          />
+        )}
+
       {/* STRICT SINGLE-DRAWER ZONE: At most ONE right-side drawer open at any time */}
-      {!broadcastMode && (
+      {!broadcastMode && !showTitleScreen && (
         <>
           <MatchSetupDrawer
             open={activeDrawer === 'match_setup'}
@@ -2460,7 +2645,7 @@ export function CombatSandbox() {
       )}
 
       {/* Compact Floating Bottom Dock & Collapsible 5-Card Showcase Strip */}
-      {!broadcastMode && !turboMode && (
+      {!broadcastMode && !turboMode && !showTitleScreen && (
         <ShowcaseBar
           paused={paused}
           timeScale={controls.timeScale}
@@ -2482,8 +2667,18 @@ export function CombatSandbox() {
         />
       )}
 
+      {/* Atmospheric Title Screen over live orbiting 3D showcase duel */}
+      {ready && showTitleScreen && (
+        <TitleScreen
+          onEnterArena={handleEnterArena}
+          onOpenAiLab={handleOpenAiLabFromTitle}
+          onOpenCastReplays={handleOpenCastFromTitle}
+          onQuickLaunchShowcase={handleQuickLaunchFromTitle}
+        />
+      )}
+
       {/* Brief 2-second subtle corner hint when entering Clean Broadcast Mode (H) */}
-      {broadcastMode && broadcastHintVisible && (
+      {broadcastMode && !showTitleScreen && broadcastHintVisible && (
         <button
           type="button"
           data-testid="broadcast-hint"

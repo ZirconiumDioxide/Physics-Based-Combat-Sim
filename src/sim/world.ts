@@ -70,6 +70,7 @@ import { ObservationBuilder } from './observations';
 import {
   addStressSpike,
   computeEffectiveReactionDelayMs,
+  computeHeadShockFromImpact,
   isPhysiologicallyIncapacitated,
   stepPhysiology,
   summarizeWounds,
@@ -185,6 +186,8 @@ export class CombatWorld {
 
   // Per-pair contact cooldown to prevent 240Hz/360Hz multi-frame duplicate damage from one swing
   private hitCooldowns = new Map<string, number>();
+  // Pre-step head velocities snapshotted before Rapier resolves floor/pillar bounce impulses
+  private preStepHeadVel: Record<string, Vec3> = {};
 
   // Bout state & team scoring (red vs blue teams)
   private scores: Record<TeamId, number> = { red: 0, blue: 0 };
@@ -467,6 +470,36 @@ export class CombatWorld {
         ...f,
         morphology: f.morphology ? cloneMorphology(f.morphology) : undefined,
       }));
+    } else if (this.config.fighters && this.config.fighters.length > 0) {
+      // Keep active Showcase/custom roster synchronized when user hot-swaps weapons, body builds,
+      // grip modes, or conflict mindsets in Match Setup so stale Showcase specs never shadow edits.
+      this.config.fighters = this.config.fighters.map((f) => {
+        const isRed = f.team === 'red';
+        const updated = { ...f };
+        if (isRed) {
+          if (next.redLoadout !== undefined) updated.loadout = next.redLoadout;
+          if (next.redMorphology !== undefined) {
+            updated.morphology = cloneMorphology(next.redMorphology);
+          }
+          if (next.redGripMode !== undefined) updated.gripMode = next.redGripMode;
+          if (next.redConflictLevel !== undefined) {
+            updated.conflictLevel = next.redConflictLevel;
+          }
+        } else {
+          if (next.blueLoadout !== undefined) updated.loadout = next.blueLoadout;
+          if (next.blueMorphology !== undefined) {
+            updated.morphology = cloneMorphology(next.blueMorphology);
+          }
+          if (next.blueGripMode !== undefined) updated.gripMode = next.blueGripMode;
+          if (next.blueConflictLevel !== undefined) {
+            updated.conflictLevel = next.blueConflictLevel;
+          }
+        }
+        if (next.allowEscalation !== undefined) {
+          updated.allowEscalation = next.allowEscalation;
+        }
+        return updated;
+      });
     }
     if (next.friendlyFire !== undefined) {
       this.config.friendlyFire = next.friendlyFire;
@@ -500,6 +533,7 @@ export class CombatWorld {
 
     this.hitCooldowns.clear();
     this.ringedOutFighters.clear();
+    this.preStepHeadVel = {};
     for (const id of this.fighterOrder) {
       this.shieldBlockUntil[id] = -1;
     }
@@ -626,6 +660,16 @@ export class CombatWorld {
       prop.body.resetForces(true);
       prop.body.resetTorques(true);
     }
+
+    // Flush stale Rapier narrow-phase contact manifolds & island warm-start caches from the previous round
+    // using a zero-dt step with bodies disabled, preserving zero-WASM-leak in-place reset determinism.
+    const savedTimestep = this.world.timestep;
+    this.world.timestep = 0;
+    this.world.forEachRigidBody((body) => body.setEnabled(false));
+    this.world.step();
+    this.world.forEachRigidBody((body) => body.setEnabled(true));
+    this.world.timestep = savedTimestep;
+    this.eventQueue.clear();
   }
 
   public dispose(): void {
@@ -781,19 +825,20 @@ export class CombatWorld {
     useTwoHands = true,
   ): void {
     if (preset === 'spear' && useTwoHands) {
-      // Rear right hand tucked beside right ribs, shaft angled across body so lead left hand
-      // seats comfortably forward along the shaft; add forward/outward clearance for bulky torsos (e.g. ogre)
-      const excessBulk = Math.max(0, rig.morphology.torsoBulk - 1.05);
+      // Outside-flank two-handed spear guard: rear hand pulled back at right rib height with
+      // slight upward-inward tip angle so rear haft sweeps clear outside right flank while
+      // offhand grip (+0.45m) sits well inside handL's IK reach (~0.46m from shoulderL, f0Dist < 0.02m).
+      const excessBulk = Math.max(0, rig.morphology.torsoBulk - 1.0);
       poseArmChainFK(
         rig,
         'right',
         quatFromEulerXYZ(
-          0.72 - 0.85 * excessBulk,
-          0.92 - 0.62 * excessBulk,
-          -0.06 - 0.15 * excessBulk,
+          0.88 - 0.22 * excessBulk,
+          0.18 - 0.18 * excessBulk,
+          -0.26 - 0.18 * excessBulk,
         ),
-        -1.78 + 0.45 * excessBulk,
-        { x: 0.65, y: 0, z: 0 },
+        -2.08 + 0.16 * excessBulk,
+        { x: 0.36, y: 0.16 - 0.16 * excessBulk, z: 0 },
       );
     } else if (preset === 'longsword' && useTwoHands) {
       // Centered chest-height Pflug guard so lower grip/pommel sits cleanly in left-arm IK sweet spot (distL ~ 0.471m)
@@ -1794,7 +1839,11 @@ export class CombatWorld {
               this.pushEvent(yieldEv);
               stepEvents.push(yieldEv);
 
+              const isMultiRoom = this.fighterOrder.length > 2;
+              const teamStillFighting =
+                isMultiRoom && this.getTeamActiveFighters(rig.team, true).length > 0;
               if (
+                !teamStillFighting &&
                 !this.pendingPostYield &&
                 (this.boutPhase === 'ACTIVE' || this.boutPhase === 'YIELDED')
               ) {
@@ -1900,6 +1949,12 @@ export class CombatWorld {
       }
     }
 
+    // Snapshot pre-step head linear velocities so floor/pillar/prop collisions capture true impact speed
+    for (const id of this.fighterOrder) {
+      const hv = this.fighters[id].parts.head.linvel();
+      this.preStepHeadVel[id] = { x: hv.x, y: hv.y, z: hv.z };
+    }
+
     // 3. Step Rapier3D physics world
     this.world.step(this.eventQueue);
     this.simTime += dt;
@@ -1981,6 +2036,15 @@ export class CombatWorld {
       const isPropLimb =
         (meta1.kind === 'prop' && meta2.kind === 'limb') ||
         (meta2.kind === 'prop' && meta1.kind === 'limb');
+      const isHeadEnv =
+        (meta1.kind === 'limb' &&
+          meta1.bodyPart === 'head' &&
+          Boolean(meta1.fighterId) &&
+          (meta2.kind === 'arena' || meta2.kind === 'prop')) ||
+        (meta2.kind === 'limb' &&
+          meta2.bodyPart === 'head' &&
+          Boolean(meta2.fighterId) &&
+          (meta1.kind === 'arena' || meta1.kind === 'prop'));
       const isDisarmedLimbStrike =
         meta1.kind === 'limb' &&
         meta2.kind === 'limb' &&
@@ -1995,6 +2059,7 @@ export class CombatWorld {
         !isLimbBlade &&
         !isWeaponEnv &&
         !isPropLimb &&
+        !isHeadEnv &&
         !isDisarmedLimbStrike
       ) {
         return;
@@ -2005,14 +2070,30 @@ export class CombatWorld {
       if (!c1 || !c2) return;
       const b1 = c1.parent();
       const b2 = c2.parent();
-      if (!b1 || !b2) return;
+      if (!isHeadEnv && (!b1 || !b2)) return;
+      if (!b1 && !b2) return;
 
-      const relVel = subVec3(b1.linvel(), b2.linvel());
-      const speed = lenVec3(relVel);
+      const zeroVel: Vec3 = { x: 0, y: 0, z: 0 };
+      const v1 = b1 ? b1.linvel() : zeroVel;
+      const v2 = b2 ? b2.linvel() : zeroVel;
+      const relVel = subVec3(v1, v2);
+      let speed = lenVec3(relVel);
+      if (isHeadEnv) {
+        const headFid =
+          meta1.kind === 'limb' && meta1.bodyPart === 'head'
+            ? meta1.fighterId!
+            : meta2.fighterId!;
+        const preHv = this.preStepHeadVel[headFid];
+        const envVel =
+          meta1.kind === 'limb' && meta1.bodyPart === 'head' ? v2 : v1;
+        if (preHv) {
+          speed = Math.max(speed, lenVec3(subVec3(preHv, envVel)));
+        }
+      }
       if (!isFootTrippable && speed < 1.8) return;
 
       const normal = speed > 1e-4 ? normalizeVec3(relVel) : { x: 0, y: 1, z: 0 };
-      const estImpulse = Math.max(0.5, speed * 1.4);
+      const estImpulse = Math.max(0.5, speed * (isHeadEnv ? 4.8 : 1.4));
       const resolved = this.handleContactPair(
         h1,
         h2,
@@ -2145,9 +2226,122 @@ export class CombatWorld {
     if (!c1 || !c2) return null;
     const b1 = c1.parent();
     const b2 = c2.parent();
-    if (!b1 || !b2) return null;
 
     const events: CombatEvent[] = [];
+
+    // Case 0a: High-Speed Head vs Static/Dynamic Arena Geometry (Floor, Pillars, Tables) -> Real Head-G CNS Shock
+    // Placed before `if (!b1 || !b2)` because static arena colliders have no parent RigidBody (parent() === null).
+    const isHead1 =
+      meta1.kind === 'limb' && meta1.bodyPart === 'head' && Boolean(meta1.fighterId);
+    const isHead2 =
+      meta2.kind === 'limb' && meta2.bodyPart === 'head' && Boolean(meta2.fighterId);
+    if (
+      (isHead1 && (meta2.kind === 'arena' || meta2.kind === 'prop')) ||
+      (isHead2 && (meta1.kind === 'arena' || meta1.kind === 'prop'))
+    ) {
+      const defenderId = isHead1 ? meta1.fighterId! : meta2.fighterId!;
+      const headBody = isHead1 ? b1 : b2;
+      const envBody = isHead1 ? b2 : b1;
+      const envMeta = isHead1 ? meta2 : meta1;
+      const defenderRig = this.fighters[defenderId];
+      if (defenderRig && headBody) {
+        const preHv = this.preStepHeadVel[defenderId] ?? headBody.linvel();
+        const envVel = envBody ? envBody.linvel() : { x: 0, y: 0, z: 0 };
+        const postSpeed = lenVec3(subVec3(headBody.linvel(), envVel));
+        const preSpeed = lenVec3(subVec3(preHv, envVel));
+        const headMassKg = Math.max(2.5, defenderRig.partSpecs.head.mass);
+        const impulseSpeed = impulse / headMassKg;
+        const impactSpeed = Math.max(preSpeed, postSpeed, impulseSpeed);
+
+        if (impactSpeed > 2.8) {
+          const pairKey = `env_head_${defenderId}`;
+          const prevTime = this.hitCooldowns.get(pairKey) ?? -99;
+          if (this.simTime - prevTime >= 0.35) {
+            this.hitCooldowns.set(pairKey, this.simTime);
+            const attackerId = this.getNearestEnemyId(defenderId);
+            const headArmor = defenderRig.config.armorProfile.head ?? 0;
+            const effectiveImpulse = Math.max(impulse, impactSpeed * headMassKg * 0.92);
+            const bluntSeverity = Math.min(34, (impactSpeed - 2.4) * 5.2);
+            const headKin = computeHeadShockFromImpact({
+              hitType: 'BLUNT',
+              impactSpeed,
+              impulse: effectiveImpulse,
+              damage: bluntSeverity,
+              armorRating: headArmor,
+              boneFragility: defenderRig.morphology.boneFragility,
+              isMaceHead: false,
+              headMassKg,
+            });
+            const outcome = evaluateHitPhysiologicalTrauma(defenderRig.physiology, {
+              bodyPart: 'head',
+              hitType: 'BLUNT',
+              damage: bluntSeverity,
+              impulse: effectiveImpulse,
+              armorRating: headArmor,
+              boneFragility: defenderRig.morphology.boneFragility,
+              headG: headKin.headG,
+              headRotAccelRadS2: headKin.headRotAccelRadS2,
+              cnsShockDelta: headKin.cnsShockDelta,
+              headMassKg,
+            });
+            defenderRig.staggerTimer = Math.max(
+              defenderRig.staggerTimer,
+              headKin.headG >= 55 ? 0.65 : 0.32,
+            );
+            defenderRig.staggerStiffnessFloor = Math.min(
+              defenderRig.staggerStiffnessFloor,
+              headKin.headG >= 55 ? 0.3 : 0.55,
+            );
+
+            const hPos = headBody.translation();
+            const pos: Vec3 = { x: hPos.x, y: hPos.y, z: hPos.z };
+            const surfaceName = envMeta.kind === 'prop' ? 'PROP' : 'FLOOR/PILLAR';
+            const envHeadEv: CombatEvent = {
+              id: ++this.eventCounter,
+              time: this.simTime,
+              type: 'BLUNT',
+              attacker: attackerId,
+              defender: defenderId,
+              bodyPart: 'head',
+              position: pos,
+              normal,
+              forceVector: totalForce,
+              impactSpeed,
+              edgeAlignment: 0,
+              axialAlignment: 0,
+              impulse: effectiveImpulse,
+              damage: bluntSeverity,
+              label: `HEAD ${surfaceName} IMPACT · ${headKin.headG.toFixed(0)}g`,
+              heavy: headKin.headG >= 45 || !this.isFighterAlive(defenderId),
+            };
+            this.pushEvent(envHeadEv);
+            events.push(envHeadEv);
+
+            events.push(
+              ...this.emitTraumaEvents(
+                attackerId,
+                defenderId,
+                'head',
+                pos,
+                normal,
+                totalForce,
+                impactSpeed,
+                effectiveImpulse,
+                outcome,
+              ),
+            );
+            if (!this.isFighterAlive(defenderId)) {
+              this.registerScoringHit(attackerId, defenderId);
+            }
+            return events;
+          }
+          return null;
+        }
+      }
+      if (envMeta.kind === 'arena') return null;
+    }
+
+    if (!b1 || !b2) return null;
 
     // Case -1: Trippable Environmental Debris (cobblestones) or Disarmed Floor Weapon vs moving foot
     const isFoot1 =

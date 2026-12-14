@@ -39,6 +39,7 @@ import {
 import {
   computeBioenergeticsFatigueModifiers,
   createBioenergeticsState,
+  ECCENTRIC_EFFICIENCY,
   stepBioenergetics,
   type BioenergeticsState,
 } from './bioenergetics';
@@ -1547,6 +1548,7 @@ export function applyHumanoidPDControl(
   const dampingScale =
     !alive ? 0.15 : rig.config.jointDampingScale * Math.sqrt(Math.max(0.2, stiffnessScale));
   let substepMechanicalWatts = 0;
+  let substepExtraMetabolicWatts = 0;
 
   // Snapshot post-constraint angular velocities BEFORE any substep torque impulses are applied,
   // preventing un-constrained Rapier impulse spikes from inflating biomechanical power readings.
@@ -1859,17 +1861,22 @@ export function applyHumanoidPDControl(
       const spawnYWorld = groundY + rig.spawnedPelvisY;
       const inPrimarySettle = rig.spawnRampTimer > 0.25;
       const isHeavy = sc.massRatio > 1.8;
+      const effectiveHeightErr =
+        isHeavy && rig.spawnRampTimer > 0.35 ? Math.min(0, heightErr) : heightErr;
       const risingAboveSpawn = isHeavy
         ? rig.spawnRampTimer > 0 && pVel.y > 0.005 && pPos.y > spawnYWorld - 0.004
         : (inPrimarySettle && pVel.y > 0.005 && pPos.y > spawnYWorld - 0.015) ||
           (rig.spawnRampTimer > 0 && pVel.y > 0.005 && pPos.y > spawnYWorld + 0.006);
       const antiPopScale = risingAboveSpawn ? (isHeavy ? 0.0 : 0.15) : 1.0;
-      const extraUpDamp = risingAboveSpawn ? pVel.y * (isHeavy ? 2550 : 1195) * sc.massRatio : 0;
+      const extraUpDamp = risingAboveSpawn ? pVel.y * (isHeavy ? 3200 : 1195) * sc.massRatio : 0;
       const gravityComp = rig.totalMass * 9.81 * 0.98 * antiPopScale;
       const minVertForce =
-        risingAboveSpawn && isHeavy ? -2550 * sc.massRatio : -750 * sc.massRatio;
+        risingAboveSpawn && isHeavy ? -3200 * sc.massRatio : -750 * sc.massRatio;
       const vertForce = clamp(
-        (gravityComp + heightErr * 2800 * sc.massRatio - pVel.y * 280 * sc.massRatio - extraUpDamp) *
+        (gravityComp +
+          effectiveHeightErr * 2800 * sc.massRatio -
+          pVel.y * 280 * sc.massRatio -
+          extraUpDamp) *
           balanceFactor,
         minVertForce,
         rig.totalMass * 26.0,
@@ -2354,11 +2361,13 @@ export function applyHumanoidPDControl(
     const activeTorque = clampMagVec3(torque, maxT);
     let totalTorque = activeTorque;
 
-    // Accumulate real joint mechanical power using 80ms low-pass filtered post-solver angular velocity.
-    // Lower-body balance joints (hip/knee/ankle) use a higher postural deadband & 0.22x factor because
-    // active locomotion is already accounted for by pLocomotion and quiet standing is isometric (~1.2-1.6 METs).
+    // Accumulate real joint metabolic power:
+    //  - Concentric positive work (torque · angVel > 0) -> divided by 0.25 inside stepBioenergetics
+    //  - Eccentric braking work (torque · angVel < 0) -> divided by 1.25 (ECCENTRIC_EFFICIENCY)
+    //  - Isometric muscle holding cost (c_iso * |torque|, scaled by joint size, subtracting quiet standing posture)
     if (alive) {
-      const jointAlpha = 1 - Math.exp(-dt / 0.08);
+      // 42ms low-pass filters quiet-standing 240Hz solver jitter while preserving fast weapon swings
+      const jointAlpha = 1 - Math.exp(-dt / 0.042);
       const preP = preStepAngVel[jSpec.parent];
       const preC = preStepAngVel[jSpec.child];
       const trueRelX = preC.x - preP.x;
@@ -2368,6 +2377,7 @@ export function applyHumanoidPDControl(
       sv.x += (trueRelX - sv.x) * jointAlpha;
       sv.y += (trueRelY - sv.y) * jointAlpha;
       sv.z += (trueRelZ - sv.z) * jointAlpha;
+
       const isPosturalLegJoint =
         jSpec.name === 'hipL' ||
         jSpec.name === 'hipR' ||
@@ -2376,17 +2386,152 @@ export function applyHumanoidPDControl(
         jSpec.name === 'ankleL' ||
         jSpec.name === 'ankleR';
       const isSpineJoint = jSpec.name === 'spine';
-      const deadband = isPosturalLegJoint ? 1.4 : isSpineJoint ? 0.95 : 0.45;
+      const isArmJoint =
+        jSpec.name === 'shoulderL' ||
+        jSpec.name === 'shoulderR' ||
+        jSpec.name === 'elbowL' ||
+        jSpec.name === 'elbowR' ||
+        jSpec.name === 'wristL' ||
+        jSpec.name === 'wristR';
+
+      const deadband = isPosturalLegJoint ? 2.4 : isSpineJoint ? 0.75 : 0.22;
       const macroAngSpd = Math.hypot(sv.x, sv.y, sv.z);
       if (macroAngSpd > deadband) {
         const excessRatio = (macroAngSpd - deadband) / macroAngSpd;
         const rawPower = dotVec3(activeTorque, sv);
-        const weight = isPosturalLegJoint ? 0.18 : isSpineJoint ? 0.35 : 0.95;
-        const jointMechW =
-          rawPower > 0
-            ? rawPower * excessRatio * weight
-            : -rawPower * excessRatio * (weight * 0.18);
-        substepMechanicalWatts += jointMechW;
+        const weight = isPosturalLegJoint ? 0.14 : isSpineJoint ? 0.65 : 1.0;
+        if (rawPower > 0) {
+          // Concentric work (cost / 0.25 inside stepBioenergetics)
+          substepMechanicalWatts += rawPower * excessRatio * weight;
+        } else if (rawPower < 0) {
+          // Eccentric braking work (cost / 1.25)
+          substepExtraMetabolicWatts += (-rawPower * excessRatio * weight) / ECCENTRIC_EFFICIENCY;
+        }
+      }
+
+      // Isometric muscle holding power (c_iso * |torque| above quiet neutral standing baseline)
+      const activeTMag = Math.hypot(activeTorque.x, activeTorque.y, activeTorque.z);
+      const isoBaseTorque = isPosturalLegJoint ? 42 : isSpineJoint ? 30 : isArmJoint ? 18 : 12;
+      const excessIsoT = Math.max(0, activeTMag - isoBaseTorque * sc.massRatio);
+      const cIso = isArmJoint
+        ? 1.75
+        : isSpineJoint
+          ? 0.95
+          : isPosturalLegJoint
+            ? 0.22
+            : 0.22;
+      if (excessIsoT > 0) {
+        substepExtraMetabolicWatts += excessIsoT * cIso;
+      }
+    }
+
+    // Hard 3-Axis Passive Anatomical Ligament Limits & Velocity Damping.
+    // CRITICAL: Passive ligaments NEVER scale by stiffnessScale, activeCapacity, or alive —
+    // they stay 100% active even under fractures, concussions, or complete unconsciousness!
+    const localRelVel = rotateVec3ByQuat(relAngVel, qParentConj);
+    const applyPassiveAxisBarrier = (
+      angle: number,
+      vel: number,
+      minLim: number,
+      maxLim: number,
+      kLin: number,
+      kQuad: number,
+      kDamp: number,
+    ): number => {
+      if (angle > maxLim) {
+        const over = angle - maxLim;
+        const outVel = Math.max(0, vel);
+        return -(kLin * over + kQuad * over * over + kDamp * outVel);
+      }
+      if (angle < minLim) {
+        const over = minLim - angle;
+        const outVel = Math.max(0, -vel);
+        return kLin * over + kQuad * over * over + kDamp * outVel;
+      }
+      return 0;
+    };
+
+    if (jSpec.name === 'neck') {
+      // Hard cervical ligament bounds: pitch [-0.55, 0.65], roll [-0.45, 0.45], yaw [-0.85, 0.85]
+      const neckScale = Math.max(0.55, jInertia);
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.55, 0.65, 220 * neckScale, 420 * neckScale, 2.8 * neckScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -0.85, 0.85, 190 * neckScale, 360 * neckScale, 2.4 * neckScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -0.45, 0.45, 220 * neckScale, 420 * neckScale, 2.8 * neckScale);
+      if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
+        const ligCap = Math.max(125, jSpec.maxTorque * 2.5) * neckScale;
+        const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+      // Taut-ligament inelastic angular-velocity arrest if extreme blow pushes head past cervical stop
+      let vxNew = localRelVel.x;
+      let vyNew = localRelVel.y;
+      let vzNew = localRelVel.z;
+      let arrested = false;
+      if ((curLocalRot.x > 0.68 && vxNew > 0) || (curLocalRot.x < -0.58 && vxNew < 0)) {
+        vxNew *= 0.12;
+        arrested = true;
+      }
+      if ((curLocalRot.y > 0.88 && vyNew > 0) || (curLocalRot.y < -0.88 && vyNew < 0)) {
+        vyNew *= 0.12;
+        arrested = true;
+      }
+      if ((curLocalRot.z > 0.48 && vzNew > 0) || (curLocalRot.z < -0.48 && vzNew < 0)) {
+        vzNew *= 0.12;
+        arrested = true;
+      }
+      if (arrested) {
+        const dampedWorldRel = rotateVec3ByQuat({ x: vxNew, y: vyNew, z: vzNew }, qParent);
+        childBody.setAngvel(addVec3(parentBody.angvel(), dampedWorldRel), true);
+      }
+    } else if (jSpec.name === 'spine') {
+      const spScale = Math.max(0.65, jInertia);
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.75, 0.95, 240 * spScale, 400 * spScale, 5.0 * spScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -1.05, 1.05, 200 * spScale, 340 * spScale, 4.4 * spScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -0.65, 0.65, 240 * spScale, 400 * spScale, 5.0 * spScale);
+      if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
+        const ligCap = Math.max(220, jSpec.maxTorque * 1.8) * spScale;
+        const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+    } else if (jSpec.name === 'shoulderL' || jSpec.name === 'shoulderR') {
+      // Cone-based glenohumeral ligament cap (permits full 155 deg overhead cuts while blocking dislocating flips)
+      const shScale = Math.max(0.55, jInertia);
+      const rotMag = Math.hypot(curLocalRot.x, curLocalRot.y, curLocalRot.z);
+      const maxCone = 2.65;
+      if (rotMag > maxCone) {
+        const over = rotMag - maxCone;
+        const invM = 1 / rotMag;
+        const dir = { x: curLocalRot.x * invM, y: curLocalRot.y * invM, z: curLocalRot.z * invM };
+        const outVel = Math.max(0, dotVec3(localRelVel, dir));
+        const mag = Math.min(Math.max(140, jSpec.maxTorque * 1.5) * shScale, (180 * over + 280 * over * over + 3.0 * outVel) * shScale);
+        const ligLocal = scaleVec3(dir, -mag);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+    } else if (jSpec.name === 'hipL' || jSpec.name === 'hipR') {
+      const hpScale = Math.max(0.65, jInertia);
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -1.85, 1.05, 200 * hpScale, 300 * hpScale, 4.0 * hpScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -0.95, 0.95, 160 * hpScale, 240 * hpScale, 3.2 * hpScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -1.05, 1.05, 160 * hpScale, 240 * hpScale, 3.2 * hpScale);
+      if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
+        const ligCap = Math.max(190, jSpec.maxTorque * 1.5) * hpScale;
+        const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+    } else if (jSpec.name === 'elbowL' || jSpec.name === 'elbowR') {
+      const elScale = Math.max(0.55, jInertia);
+      const elVel = jSpec.axis ? dotVec3(localRelVel, jSpec.axis) : localRelVel.x;
+      const tLig = applyPassiveAxisBarrier(qCur, elVel, -2.45, 0.08, 190 * elScale, 300 * elScale, 2.8 * elScale);
+      if (Math.abs(tLig) > 1e-4 && worldAxis) {
+        const clampedLig = clamp(tLig, -jSpec.maxTorque * 1.6 * elScale, jSpec.maxTorque * 1.6 * elScale);
+        totalTorque = addVec3(totalTorque, scaleVec3(worldAxis, clampedLig));
+      }
+    } else if (jSpec.name === 'kneeL' || jSpec.name === 'kneeR') {
+      const knScale = Math.max(0.65, jInertia);
+      const knVel = jSpec.axis ? dotVec3(localRelVel, jSpec.axis) : localRelVel.x;
+      const tLig = applyPassiveAxisBarrier(qCur, knVel, -0.08, 2.35, 220 * knScale, 340 * knScale, 3.8 * knScale);
+      if (Math.abs(tLig) > 1e-4 && worldAxis) {
+        const clampedLig = clamp(tLig, -jSpec.maxTorque * 1.6 * knScale, jSpec.maxTorque * 1.6 * knScale);
+        totalTorque = addVec3(totalTorque, scaleVec3(worldAxis, clampedLig));
       }
     }
 
@@ -2416,10 +2561,18 @@ export function applyHumanoidPDControl(
     parentBody.applyTorqueImpulse({ x: -imp.x, y: -imp.y, z: -imp.z }, true);
   }
 
-  // 5b. Step Real 3-Compartment Bioenergetics Engine with this substep's mechanical work
+  // 5b. Step Real 3-Compartment Bioenergetics Engine with concentric, eccentric & isometric work
   const clampedMechW = alive ? clamp(substepMechanicalWatts, 0, rig.totalMass * 42) : 0;
+  const clampedExtraMetW = alive ? clamp(substepExtraMetabolicWatts, 0, rig.totalMass * 32) : 0;
   rig.lastSubstepMechanicalWatts = clampedMechW;
-  stepBioenergetics(rig.bioenergetics, clampedMechW, dt, phys.bloodFraction, phys.stress);
+  stepBioenergetics(
+    rig.bioenergetics,
+    clampedMechW,
+    dt,
+    phys.bloodFraction,
+    phys.stress,
+    clampedExtraMetW,
+  );
 
   // 5. Numerical Safety Clamp across all 15 rigid bodies (prevents explosions / NaNs)
   for (const spec of rig.partSpecList) {

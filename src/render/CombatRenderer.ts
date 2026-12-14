@@ -112,6 +112,8 @@ export class CombatRenderer {
   private fighterShadows = new Map<string, THREE.Mesh>();
 
   private cameraMode: CameraMode = 'follow';
+  private titleOrbitMode = false;
+  private titleOrbitAngle = 0.42;
   private showDebugOverlay = false;
   private showForceVectors = true;
   private showInjuryTint = true;
@@ -266,6 +268,11 @@ export class CombatRenderer {
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
+  }
+
+  public setTitleOrbitMode(active: boolean): void {
+    this.titleOrbitMode = active;
+    this.controls.enabled = !active;
   }
 
   public setDebugOverlay(enabled: boolean): void {
@@ -683,6 +690,24 @@ export class CombatRenderer {
       Math.max(0.75, sumY * invN + 0.12),
       sumZ * invN,
     );
+
+    if (this.titleOrbitMode) {
+      this.titleOrbitAngle += dt * 0.16;
+      const rP = snapshot.red.pelvisPos;
+      const bP = snapshot.blue.pelvisPos;
+      const sep = Math.hypot(rP.x - bP.x, rP.z - bP.z);
+      const dist = THREE.MathUtils.clamp(4.4 + sep * 0.85, 4.6, 8.6);
+      const damp = 1 - Math.exp(-2.8 * dt);
+      _desiredCamPos.set(
+        _midPos.x + Math.sin(this.titleOrbitAngle) * dist,
+        _midPos.y + 1.38 + Math.sin(this.titleOrbitAngle * 0.6) * 0.18,
+        _midPos.z + Math.cos(this.titleOrbitAngle) * dist,
+      );
+      this.camera.position.lerp(_desiredCamPos, damp);
+      this.controls.target.lerp(_midPos, damp * 1.3);
+      this.camera.lookAt(this.controls.target);
+      return;
+    }
 
     if (this.cameraMode === 'follow') {
       const tallPad = Math.max(0, maxHeadY - 1.8) * 1.15;

@@ -7,7 +7,8 @@ import { evaluateSingleBout } from '../boutEvaluator';
 import { DEFAULT_POLICY_ARCH, NeuralPolicy } from '../network';
 import { NeuralPolicyController } from '../policyController';
 import { fillPerturbationFromSeed, SeededRng } from '../prng';
-import { ELO_MAX, ELO_MIN, insertStratifiedHoFSnapshot } from './eloLadder';
+import { createDefaultGlicko2, type Glicko2Rating, updateGlicko2 } from '../glicko2';
+import { insertStratifiedHoFSnapshot } from './eloLadder';
 import type { HallOfFameEntry } from './types';
 
 export interface SpeciesOptimizerState {
@@ -19,6 +20,7 @@ export interface SpeciesOptimizerState {
   noiseScratch: Float32Array;
   elo: number;
   bestElo: number;
+  glicko: Glicko2Rating;
   hof: HallOfFameEntry[];
 }
 
@@ -41,6 +43,7 @@ export function createSpeciesState(
   const policy = new NeuralPolicy(DEFAULT_POLICY_ARCH, seed, initialWeights);
   const n = policy.paramCount;
   const theta = new Float32Array(policy.getParams());
+  const glicko = createDefaultGlicko2(1000);
   return {
     theta,
     prevGenWeights: new Float32Array(theta),
@@ -48,8 +51,9 @@ export function createSpeciesState(
     adamV: new Float32Array(n),
     gradScratch: new Float32Array(n),
     noiseScratch: new Float32Array(n),
-    elo: 1000,
-    bestElo: 1000,
+    elo: Math.round(glicko.rating),
+    bestElo: Math.round(glicko.rating),
+    glicko,
     hof: [
       {
         id: `gen-0`,
@@ -249,7 +253,7 @@ export class HeadlessCoEvolutionRunner {
     applyAntitheticEsUpdate(this.red, redSeeds, redRewards, sigma, lr, nextGen);
     applyAntitheticEsUpdate(this.blue, blueSeeds, blueRewards, sigma, lr, nextGen);
 
-    // Quick head-to-head Elo update between the two updated champions
+    // Quick head-to-head Glicko-2 update between the two updated champions
     redPolicy.setParams(this.red.theta);
     bluePolicy.setParams(this.blue.theta);
     const h2h = evaluateSingleBout(world, redCtrl, blueCtrl, {
@@ -258,16 +262,18 @@ export class HeadlessCoEvolutionRunner {
       shapingWeight: 0,
       fullBodyUnlock,
     });
-    const expRed = 1 / (1 + Math.pow(10, (this.blue.elo - this.red.elo) / 400));
     const actRed =
       h2h.win > 0 ? 1 : h2h.loss > 0 ? 0 : h2h.damageDealt > h2h.damageTaken + 5 ? 0.65 : 0.5;
-    const k = 24;
-    this.red.elo = clamp(this.red.elo + k * (actRed - expRed), ELO_MIN, ELO_MAX);
-    this.blue.elo = clamp(
-      this.blue.elo + k * (1 - actRed - (1 - expRed)),
-      ELO_MIN,
-      ELO_MAX,
-    );
+    const prevRedGlicko = { ...this.red.glicko };
+    const prevBlueGlicko = { ...this.blue.glicko };
+    this.red.glicko = updateGlicko2(prevRedGlicko, [
+      { opponent: prevBlueGlicko, score: actRed },
+    ]);
+    this.blue.glicko = updateGlicko2(prevBlueGlicko, [
+      { opponent: prevRedGlicko, score: 1 - actRed },
+    ]);
+    this.red.elo = Math.round(this.red.glicko.rating);
+    this.blue.elo = Math.round(this.blue.glicko.rating);
     this.red.bestElo = Math.max(this.red.bestElo, this.red.elo);
     this.blue.bestElo = Math.max(this.blue.bestElo, this.blue.elo);
 

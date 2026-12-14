@@ -320,7 +320,7 @@ function buildWeaponColliderBlueprints(
     return [
       {
         kind: 'shaft',
-        collideWithOwnCore: false, // long rear butt extends past hip; spearhead collides with own CORE
+        collideWithOwnCore: true, // outside-flank spear grip keeps shaft clear; collider physically prevents torso pass-through
         localPosInWeapon: { x: 0, y: shaftCenterY, z: 0 },
         mass: totalMass * 0.62,
         friction: 0.42,

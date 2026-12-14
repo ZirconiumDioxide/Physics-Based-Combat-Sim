@@ -2,6 +2,12 @@
 
 import { BookmarkPlus, Play, Swords, Trash2, Trophy } from 'lucide-react';
 import { useState } from 'react';
+import {
+  conservativeRating,
+  ensureGlicko2,
+  formatGlicko2,
+  ratingConfidenceBadge,
+} from '../src/rl/glicko2';
 import type { HeldOutBotId } from '../src/rl/policyController';
 import type {
   TournamentEntrant,
@@ -10,6 +16,7 @@ import type {
 import type { TrainerSimEnv } from '../src/rl/trainer/types';
 import { getWeaponSpec } from '../src/sim/equipment';
 import type { StoredFighterRecord } from '../src/storage/db';
+import { InfoTooltip } from './InfoTooltip';
 
 interface TournamentPanelProps {
   savedFighters: StoredFighterRecord[];
@@ -129,6 +136,7 @@ export function TournamentPanel({
         loadout: f.loadout,
         rulesetId: f.rulesetId,
         elo: f.elo,
+        glicko: ensureGlicko2(f.glicko, f.elo),
         weights: isRL2 ? undefined : f.weights,
         rl2Policy: isRL2 ? f.rl2Policy : undefined,
         fullBodyUnlock: f.fullBodyUnlock,
@@ -245,9 +253,21 @@ export function TournamentPanel({
                     <span className="shrink-0 whitespace-nowrap text-sky-300">
                       {fighter.engine === 'rl2' ? 'RL2' : 'ES'}
                     </span>
-                    <span className="shrink-0 whitespace-nowrap text-amber-400">
-                      {fighter.elo} Elo
-                    </span>
+                    {(() => {
+                      const g = ensureGlicko2(fighter.glicko, fighter.elo);
+                      const conf = ratingConfidenceBadge(g.rd);
+                      return (
+                        <InfoTooltip
+                          term="glicko2"
+                          detail={`${conf} · Rank ${Math.round(conservativeRating(g))} · σ=${g.volatility.toFixed(3)}`}
+                          className="shrink-0"
+                        >
+                          <span className="whitespace-nowrap text-amber-400">
+                            {formatGlicko2(g)}
+                          </span>
+                        </InfoTooltip>
+                      );
+                    })()}
                     <span className="shrink-0 whitespace-nowrap">
                       G{fighter.generation}
                     </span>
@@ -410,27 +430,41 @@ export function TournamentPanel({
                   <th className="px-2 py-1 font-medium">#</th>
                   <th className="px-1.5 py-1 font-medium">Fighter</th>
                   <th className="px-1.5 py-1 font-medium text-right">W-L-D</th>
-                  <th className="px-2 py-1 font-medium text-right">Elo</th>
+                  <th className="px-2 py-1 font-medium text-right">
+                    <span className="inline-flex items-center justify-end gap-1">
+                      <span>Glicko-2</span>
+                      <InfoTooltip term="conservative_rating" />
+                    </span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {tournamentMatrix.standings.map((row, idx) => (
-                  <tr
-                    key={row.entrantId}
-                    className="border-t border-white/6 text-slate-200"
-                  >
-                    <td className="px-2 py-1 text-slate-400">{idx + 1}</td>
-                    <td className="max-w-[140px] truncate px-1.5 py-1">
-                      {row.name}
-                    </td>
-                    <td className="px-1.5 py-1 text-right text-slate-300">
-                      {row.wins}-{row.losses}-{row.draws}
-                    </td>
-                    <td className="px-2 py-1 text-right font-semibold text-amber-400">
-                      {row.tournamentElo}
-                    </td>
-                  </tr>
-                ))}
+                {tournamentMatrix.standings.map((row, idx) => {
+                  const g = ensureGlicko2(row.glicko, row.tournamentElo);
+                  const conf = ratingConfidenceBadge(g.rd);
+                  return (
+                    <tr
+                      key={row.entrantId}
+                      className="border-t border-white/6 text-slate-200"
+                    >
+                      <td className="px-2 py-1 text-slate-400">{idx + 1}</td>
+                      <td className="max-w-[120px] truncate px-1.5 py-1">
+                        {row.name}
+                      </td>
+                      <td className="px-1.5 py-1 text-right text-slate-300">
+                        {row.wins}-{row.losses}-{row.draws}
+                      </td>
+                      <td className="px-2 py-1 text-right font-semibold text-amber-400 whitespace-nowrap">
+                        <InfoTooltip
+                          term="rating_rd"
+                          detail={`${conf} · Rank ${Math.round(row.conservativeRating)} · σ=${g.volatility.toFixed(3)}`}
+                        >
+                          <span>{formatGlicko2(g)}</span>
+                        </InfoTooltip>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

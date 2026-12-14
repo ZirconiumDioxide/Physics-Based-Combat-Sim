@@ -34,52 +34,52 @@ function makeGuardJoints(
     };
   }
 
-  // Dedicated Spear / Polearm two-handed guard postures (paired with bladed torsoTwistYaw ~ -0.46):
-  // Rear right hand tucked beside right ribs, shaft angled forward across the body so lead left hand
-  // grips cleanly ~0.55m forward along the shaft (distL ~ 0.46-0.50m) ready for crisp linear thrusts!
+  // Dedicated Spear / Polearm two-handed outside-flank guard postures:
+  // Rear right hand held at right rib height with +Y tip angle so rear shaft butt sweeps outward
+  // clear of the right ribcage while the forward offhand grip stays comfortably inside handL's IK reach!
   if (isPolearm) {
-    const leftIdle: JointTarget = { eulerXYZ: { x: -1.15, y: -0.22, z: 0.08 } };
-    const leftElbow: JointTarget = { eulerXYZ: { x: -0.45, y: 0, z: 0 } };
+    const leftIdle: JointTarget = { eulerXYZ: { x: -1.08, y: -0.34, z: 0.12 } };
+    const leftElbow: JointTarget = { eulerXYZ: { x: -0.52, y: 0, z: 0 } };
     const wristLZero: JointTarget = { eulerXYZ: { x: 0, y: 0, z: 0 } };
     switch (guard) {
       case 'vom_tag':
       case 'ochs':
-        // High spear point aimed at opponent head/upper chest
+        // High outside-flank spear point aimed at opponent head/upper chest
         return {
-          shoulderR: { eulerXYZ: { x: 0.62, y: 0.9, z: -0.06 } },
-          elbowR: { eulerXYZ: { x: -1.84, y: 0, z: 0 } },
-          wristR: { eulerXYZ: { x: 0.7, y: 0, z: 0 } },
+          shoulderR: { eulerXYZ: { x: 0.74, y: 0.18, z: -0.26 } },
+          elbowR: { eulerXYZ: { x: -2.06, y: 0, z: 0 } },
+          wristR: { eulerXYZ: { x: 0.34, y: 0.16, z: 0 } },
           shoulderL: leftIdle,
           elbowL: leftElbow,
           wristL: wristLZero,
         };
       case 'alber':
-        // Low spear point guarding knee/belly line
+        // Low outside-flank spear point guarding knee/belly line
         return {
-          shoulderR: { eulerXYZ: { x: 0.8, y: 0.9, z: -0.06 } },
-          elbowR: { eulerXYZ: { x: -1.68, y: 0, z: 0 } },
-          wristR: { eulerXYZ: { x: 0.6, y: 0, z: 0 } },
+          shoulderR: { eulerXYZ: { x: 0.92, y: 0.16, z: -0.24 } },
+          elbowR: { eulerXYZ: { x: -1.94, y: 0, z: 0 } },
+          wristR: { eulerXYZ: { x: 0.44, y: 0.16, z: 0 } },
           shoulderL: leftIdle,
           elbowL: leftElbow,
           wristL: wristLZero,
         };
       case 'parry_high':
-        // Strong angled shaft deflection across chest line
+        // Strong angled shaft deflection held clear outside right chest line
         return {
-          shoulderR: { eulerXYZ: { x: 0.56, y: 0.96, z: 0.02 }, stiffness: 220 },
-          elbowR: { eulerXYZ: { x: -1.84, y: 0, z: 0 }, stiffness: 170 },
-          wristR: { eulerXYZ: { x: 0.66, y: 0, z: 0.14 }, stiffness: 135 },
+          shoulderR: { eulerXYZ: { x: 0.70, y: 0.20, z: -0.24 }, stiffness: 220 },
+          elbowR: { eulerXYZ: { x: -2.04, y: 0, z: 0 }, stiffness: 170 },
+          wristR: { eulerXYZ: { x: 0.36, y: 0.18, z: 0.10 }, stiffness: 135 },
           shoulderL: leftIdle,
           elbowL: leftElbow,
           wristL: wristLZero,
         };
       case 'pflug':
       default:
-        // Classic horizontal spear guard: rear hand at right ribs, tip aimed straight at opponent chest
+        // Classic horizontal outside-flank spear guard: rear butt clear outside right hip, tip aimed forward
         return {
-          shoulderR: { eulerXYZ: { x: 0.72, y: 0.92, z: -0.06 } },
-          elbowR: { eulerXYZ: { x: -1.78, y: 0, z: 0 } },
-          wristR: { eulerXYZ: { x: 0.65, y: 0, z: 0 } },
+          shoulderR: { eulerXYZ: { x: 0.88, y: 0.18, z: -0.26 } },
+          elbowR: { eulerXYZ: { x: -2.08, y: 0, z: 0 } },
+          wristR: { eulerXYZ: { x: 0.36, y: 0.16, z: 0 } },
           shoulderL: leftIdle,
           elbowL: leftElbow,
           wristL: wristLZero,
@@ -206,20 +206,20 @@ function buildAttackPose(
     ? { eulerXYZ: { x: 0.04, y: 0.16, z: 0 }, stiffness: 95 }
     : { eulerXYZ: { x: 0, y: 0, z: 0 } };
 
-  // Dedicated linear two-handed Spear thrust & sweep poses (bladed stance keeps handL locked on shaft)
+  // Dedicated linear two-handed Spear outside-flank thrust & sweep poses
   if (isPolearm && (kind === 'thrust' || kind === 'diagonal_cut' || kind === 'overhead_cut')) {
     if (phase === 'windup') {
       return {
         joints: {
-          // Coil rear right hand back behind right ribs while keeping shaft aimed dead-straight forward
-          shoulderR: { eulerXYZ: { x: 0.96, y: 0.86, z: -0.1 }, stiffness: 210 },
-          elbowR: { eulerXYZ: { x: -1.82, y: 0, z: 0 }, stiffness: 165 },
-          wristR: { eulerXYZ: { x: 0.52, y: 0, z: 0 }, stiffness: 145 },
+          // Coil rear right hand back outside right hip while keeping shaft aimed forward clear of torso
+          shoulderR: { eulerXYZ: { x: 0.92, y: 0.16, z: -0.32 }, stiffness: 210 },
+          elbowR: { eulerXYZ: { x: -2.02, y: 0, z: 0 }, stiffness: 165 },
+          wristR: { eulerXYZ: { x: 0.64, y: 0.16, z: 0 }, stiffness: 145 },
           shoulderL: shieldL,
           elbowL: shieldElbowL,
         },
         torsoLeanPitch: 0.04,
-        torsoTwistYaw: -0.54,
+        torsoTwistYaw: -0.42,
         lungeSpeed: 0.5,
         label: kind === 'thrust' ? 'Spear Coil' : 'Polearm Windup',
       };
@@ -228,21 +228,21 @@ function buildAttackPose(
       const isSweep = kind !== 'thrust';
       return {
         joints: {
-          // Drive rear hand linearly forward along the shaft with full body lunge for a crisp spear thrust
+          // Drive rear hand linearly forward outside the right flank with full body lunge for a crisp spear thrust
           shoulderR: {
             eulerXYZ: isSweep
-              ? { x: 0.52, y: 1.0, z: 0.08 }
-              : { x: 0.56, y: 0.88, z: 0.02 },
+              ? { x: 0.36, y: 0.22, z: -0.26 }
+              : { x: 0.34, y: 0.18, z: -0.28 },
             stiffness: 280,
             damping: 14,
           },
-          elbowR: { eulerXYZ: { x: isSweep ? -1.6 : -1.66, y: 0, z: 0 }, stiffness: 215, damping: 11 },
-          wristR: { eulerXYZ: { x: isSweep ? 0.68 : 0.72, y: 0, z: isSweep ? 0.16 : 0 }, stiffness: 165, damping: 9 },
+          elbowR: { eulerXYZ: { x: isSweep ? -1.54 : -1.60, y: 0, z: 0 }, stiffness: 215, damping: 11 },
+          wristR: { eulerXYZ: { x: isSweep ? 0.72 : 0.76, y: 0.16, z: isSweep ? 0.12 : 0 }, stiffness: 165, damping: 9 },
           shoulderL: shieldL,
           elbowL: shieldElbowL,
         },
         torsoLeanPitch: 0.2,
-        torsoTwistYaw: isSweep ? -0.34 : -0.42,
+        torsoTwistYaw: isSweep ? -0.26 : -0.32,
         lungeSpeed: 2.25,
         label: isSweep ? 'Spear Sweep' : 'Spear Thrust',
       };
@@ -250,7 +250,7 @@ function buildAttackPose(
     return {
       joints: makeGuardJoints('pflug', false, false, true, true),
       torsoLeanPitch: 0.08,
-      torsoTwistYaw: -0.46,
+      torsoTwistYaw: -0.36,
       lungeSpeed: -0.45,
       label: 'Spear Recovery',
     };

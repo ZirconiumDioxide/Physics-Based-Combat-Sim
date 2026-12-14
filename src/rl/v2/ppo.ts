@@ -336,6 +336,26 @@ export function computeEffectiveDistillWeight(
 }
 
 /**
+ * Smooth half-cosine learning-rate decay across `targetIterations` to prevent late-training
+ * policy overshooting and Elo collapse while maintaining a non-zero refinement floor (`minLrRatio`).
+ */
+export function computeCosineLearningRate(
+  baseLr: number,
+  currentIteration: number,
+  targetIterations: number,
+  minLrRatio = 0.15,
+): number {
+  const safeBase = Math.max(1e-6, Number.isFinite(baseLr) ? baseLr : 3e-4);
+  const safeFloor = Math.max(0.02, Math.min(1.0, minLrRatio));
+  const t = Math.max(
+    0,
+    Math.min(1, Math.max(0, currentIteration) / Math.max(1, targetIterations)),
+  );
+  const cosine = 0.5 * (1 + Math.cos(Math.PI * t));
+  return safeBase * (safeFloor + (1 - safeFloor) * cosine);
+}
+
+/**
  * Computes linearly annealed Scripted Kickstart BC weight:
  * w_bc = kickstartWeight * max(0, 1 - currentIteration / scriptedKickstartIters)
  */

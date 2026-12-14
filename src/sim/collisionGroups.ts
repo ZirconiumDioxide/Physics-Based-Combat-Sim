@@ -14,6 +14,8 @@ export const MAX_FIGHTER_SLOTS = 4;
 export const GROUP_ARENA = 1 << 0;
 export const GROUP_PROPS = 1 << 1;
 export const GROUP_DISARMED_WEAPON = 1 << 2;
+/** Dedicated non-adjacent shin-to-shin self-collision bit (bit 15) so shinL/shinR never clip through each other. */
+export const GROUP_SHIN = 1 << 15;
 
 export function getSlotCoreGroup(slotIndex: number): number {
   const s = Math.max(0, Math.min(MAX_FIGHTER_SLOTS - 1, Math.floor(slotIndex)));
@@ -89,6 +91,17 @@ const ARM_PARTS: ReadonlySet<BodyPartName> = new Set<BodyPartName>([
   'handR',
 ]);
 
+const DISTAL_ARM_PARTS: ReadonlySet<BodyPartName> = new Set<BodyPartName>([
+  'lowerArmL',
+  'handL',
+  'lowerArmR',
+  'handR',
+]);
+
+const UPPER_CORE_PARTS: ReadonlySet<BodyPartName> = new Set<BodyPartName>([
+  'head',
+]);
+
 export function isArmBodyPart(partName?: BodyPartName): boolean {
   return partName !== undefined && ARM_PARTS.has(partName);
 }
@@ -109,24 +122,34 @@ export function getFighterBodyCollisionGroups(
   const otherFighters = getOtherFightersMask(slot);
 
   if (isArm) {
-    // Arms ignore own body & own held weapon so gripping/guards never jam,
-    // while colliding with arena, props, loose disarmed weapons, and ALL other fighters.
-    return makeCollisionGroups(
-      getSlotArmGroup(slot),
-      GROUP_ARENA | GROUP_PROPS | GROUP_DISARMED_WEAPON | otherFighters,
-    );
-  }
-
-  // Core (pelvis, torso, head, legs) collides with own held weapon blade (when enabled on blade)
-  // and with ALL other fighters, arena, props, and loose disarmed weapons.
-  return makeCollisionGroups(
-    getSlotCoreGroup(slot),
-    GROUP_ARENA |
+    // Upper arms ignore own CORE so shoulders never jam; distal forearm/hand segments
+    // collide with own torso & head (non-adjacent) to eliminate arm-through-chest clipping!
+    const isDistalArm = partName !== undefined && DISTAL_ARM_PARTS.has(partName);
+    const armFilter =
+      GROUP_ARENA |
       GROUP_PROPS |
       GROUP_DISARMED_WEAPON |
       otherFighters |
-      getSlotWeaponGroup(slot),
-  );
+      (isDistalArm ? getSlotCoreGroup(slot) : 0);
+    return makeCollisionGroups(getSlotArmGroup(slot), armFilter);
+  }
+
+  const isUpperCore = partName !== undefined && UPPER_CORE_PARTS.has(partName);
+  const isShin = partName === 'shinL' || partName === 'shinR';
+
+  // Core (pelvis, torso, head, legs) collides with own held weapon blade/spear-shaft (when enabled),
+  // torso & head collide with own distal forearms/hands, shinL <-> shinR collide via GROUP_SHIN,
+  // and all parts collide with ALL other fighters, arena, props, and loose disarmed weapons.
+  const membership = getSlotCoreGroup(slot) | (isShin ? GROUP_SHIN : 0);
+  const filter =
+    GROUP_ARENA |
+    GROUP_PROPS |
+    GROUP_DISARMED_WEAPON |
+    otherFighters |
+    getSlotWeaponGroup(slot) |
+    (isUpperCore ? getSlotArmGroup(slot) : 0) |
+    (isShin ? GROUP_SHIN : 0);
+  return makeCollisionGroups(membership, filter);
 }
 
 /**

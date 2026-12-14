@@ -7,12 +7,14 @@ import {
   Volume2,
   VolumeX,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   getConflictUiMeta,
   getWeaponShortLabel,
 } from '../lib/uiLabels';
 import { getFighterColorScheme } from '../src/render/meshFactory';
+import { InfoTooltip } from './InfoTooltip';
 import type { BioEconomicLedger } from '../src/sim/bioEconomics';
 import type {
   AnatomicalRegion,
@@ -55,13 +57,16 @@ interface HudOverlayProps {
   muted: boolean;
   activeDrawer: ActiveDrawer;
   showNeuralMind: boolean;
+  showEnergyOverlay: boolean;
   hasNeuralMindData: boolean;
   rlTraining: boolean;
   rlGeneration: number;
   showHudBanners: boolean;
   isReplayActive: boolean;
+  onReturnToTitle: () => void;
   onSelectModeTab: (tab: 'arena' | 'ai_lab' | 'cast_replays') => void;
   onToggleNeuralMind: () => void;
+  onToggleEnergyOverlay: () => void;
   onToggleMute: () => void;
   onToggleBroadcastMode: () => void;
   onToggleDebugDrawer: () => void;
@@ -209,13 +214,16 @@ export function HudOverlay({
   muted,
   activeDrawer,
   showNeuralMind,
+  showEnergyOverlay,
   hasNeuralMindData,
   rlTraining,
   rlGeneration,
   showHudBanners,
   isReplayActive,
+  onReturnToTitle,
   onSelectModeTab,
   onToggleNeuralMind,
+  onToggleEnergyOverlay,
   onToggleMute,
   onToggleBroadcastMode,
   onToggleDebugDrawer,
@@ -516,9 +524,18 @@ export function HudOverlay({
           aria-label="Primary workspace modes"
           className="pointer-events-auto flex items-center gap-1 rounded-md border border-white/12 bg-[#12161e]/92 p-1 shadow-lg"
         >
-          <span className="px-2.5 font-display text-sm font-bold tracking-[0.14em] text-amber-400 select-none">
+          <button
+            type="button"
+            data-testid="btn-brand-title"
+            title="Return to Title Screen"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onReturnToTitle();
+            }}
+            className="rounded px-2.5 py-1 font-display text-sm font-bold tracking-[0.14em] text-amber-400 hover:bg-white/6 hover:text-amber-300 transition-colors select-none cursor-pointer"
+          >
             AEGIS
-          </span>
+          </button>
           <span aria-hidden="true" className="h-4 w-px bg-white/12" />
           <button
             type="button"
@@ -700,7 +717,8 @@ export function HudOverlay({
                         <span className="truncate">
                           {formatOutcomeLabel(ledger.outcome)}
                         </span>
-                        <span
+                        <InfoTooltip
+                          term="bio_economic_roi"
                           className={`tabular-nums font-semibold ${
                             ledger.netFitness >= 0
                               ? 'text-emerald-300'
@@ -709,7 +727,7 @@ export function HudOverlay({
                         >
                           Net {ledger.netFitness >= 0 ? '+' : ''}
                           {ledger.netFitness.toFixed(1)}
-                        </span>
+                        </InfoTooltip>
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[9px] text-slate-400 tabular-nums">
                         <span>Reward +{ledger.prizeGained.toFixed(0)}</span>
@@ -725,6 +743,25 @@ export function HudOverlay({
 
         {/* Top Right: Compact Utility Buttons */}
         <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="btn-toggle-energy"
+            aria-pressed={showEnergyOverlay}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleEnergyOverlay();
+            }}
+            title="Toggle Live Fighter Energy Telemetry (MET, Watts, VO2 Max, kcal)"
+            className={`flex h-9 items-center gap-1.5 rounded-md border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              showEnergyOverlay
+                ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                : 'border-white/12 bg-[#12161e]/92 text-slate-300 hover:bg-[#1e2430] hover:text-white'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden lg:inline">Energy</span>
+          </button>
+
           <button
             type="button"
             data-testid="btn-toggle-ai-mind"

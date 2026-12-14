@@ -373,8 +373,8 @@ export function computeMorphologyMetrics(
     vo2Max: m.vo2Max,
     basalWatts,
     maxAerobicWatts,
-    atpPcrMaxJ: totalMassKg * 160,
-    anaerobicCapacityJ: totalMassKg * 450,
+    atpPcrMaxJ: totalMassKg * 480,
+    anaerobicCapacityJ: totalMassKg * 1400,
     maxBloodVolumeMl: totalMassKg * 70,
   };
 }

@@ -23,11 +23,18 @@ import {
   groupCharactersByBaseName,
 } from '../lib/uiLabels';
 import {
+  conservativeRating,
+  ensureGlicko2,
+  formatGlicko2,
+  ratingConfidenceBadge,
+} from '../src/rl/glicko2';
+import {
   type CharacterProfile,
   SKILL_TIERS,
   type SkillTier,
 } from '../src/storage/db';
 import type { ImportPrebuiltBrainsResult } from '../src/storage/prebuiltBrains';
+import { InfoTooltip } from './InfoTooltip';
 
 export type ArenaDeploySlot = 'red' | 'blue' | 'blue_2' | 'blue_3';
 
@@ -252,7 +259,7 @@ export function CastPanel({
           <input
             type="text"
             data-testid="input-cast-save-name"
-            placeholder={`Save trained AI (${currentElo} Elo)...`}
+            placeholder={`Save trained AI (${currentElo} rating)...`}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             className="h-7 min-w-0 flex-1 rounded border border-white/12 bg-[#12161d] px-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none"
@@ -394,9 +401,37 @@ export function CastPanel({
                         <span className="truncate text-xs font-semibold text-slate-100">
                           {group.baseName}
                         </span>
-                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-amber-300">
-                          {activeProfile.elo} Elo
-                        </span>
+                        {(() => {
+                          const g = ensureGlicko2(
+                            activeProfile.glicko,
+                            activeProfile.elo,
+                          );
+                          const conf = ratingConfidenceBadge(g.rd);
+                          const confColor =
+                            conf === 'Verified'
+                              ? 'text-emerald-300'
+                              : conf === 'Establishing'
+                                ? 'text-sky-300'
+                                : 'text-slate-400';
+                          return (
+                            <InfoTooltip
+                              term="glicko2"
+                              detail={`${conf} · Rank ${Math.round(conservativeRating(g))} · σ=${g.volatility.toFixed(3)} · ${g.matchesPlayed} bouts`}
+                              className="shrink-0"
+                              testId={`glicko-tip-${groupSlug}`}
+                            >
+                              <span
+                                data-testid={`cast-rating-${groupSlug}`}
+                                className="font-mono text-[10px] tabular-nums text-amber-300 whitespace-nowrap"
+                              >
+                                {formatGlicko2(g)}{' '}
+                                <span className={`font-sans font-medium ${confColor}`}>
+                                  · {conf}
+                                </span>
+                              </span>
+                            </InfoTooltip>
+                          );
+                        })()}
                       </div>
                     )}
                     <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400 tabular-nums">

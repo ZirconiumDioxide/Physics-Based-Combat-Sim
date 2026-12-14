@@ -16,6 +16,14 @@ import {
 } from '../../sim/morphology';
 import { SeededPRNG } from '../prng';
 import type { HeldOutBotId } from '../policyController';
+import {
+  conservativeRating,
+  createDefaultGlicko2,
+  ensureGlicko2,
+  type Glicko2Match,
+  type Glicko2Rating,
+  updateGlicko2,
+} from '../glicko2';
 import { HELD_OUT_ELOS } from '../trainer/eloLadder';
 import {
   DEFAULT_RL2_ARCH,
@@ -52,6 +60,7 @@ export interface PBTAgentState {
   params: Float32Array;
   elo: number;
   bestElo: number;
+  glicko: Glicko2Rating;
   iterations: number;
   klCoef: number;
   hyperparams: PBTHyperparams;
@@ -69,6 +78,7 @@ export interface RL2HoFEntry {
   id: string;
   generation: number;
   elo: number;
+  glicko?: Glicko2Rating;
   policyJson: RL2PolicyJSON;
   createdAt: number;
 }
@@ -79,6 +89,8 @@ export interface PBTExploitEvent {
   sourceAgentId: number;
   sourceElo: number;
   replacedElo: number;
+  sourceConservativeRating?: number;
+  replacedConservativeRating?: number;
   newLr: number;
   newEntropy: number;
   newMorphology?: MorphologyProfile;
@@ -90,6 +102,7 @@ export interface PBTSerializedAgent {
   weights: number[];
   elo: number;
   bestElo: number;
+  glicko?: Glicko2Rating;
   iterations: number;
   klCoef: number;
   hyperparams: PBTHyperparams;
@@ -116,6 +129,11 @@ export class PBTManager {
   public activeCursor = 0;
   public stage1Forked = false;
   public lastExploitEvent: PBTExploitEvent | null = null;
+  /** Separate immutable snapshot of the highest-Elo Champion weights seen in this run */
+  public peakChampionParams: Float32Array | null = null;
+  public peakChampionElo = 1000;
+  public peakChampionIteration = 0;
+  public peakChampionMorphology: MorphologyProfile | null = null;
   private rng: SeededPRNG;
 
   constructor(populationSize = 4, seed = 2025, exploitInterval = 8) {
@@ -132,6 +150,10 @@ export class PBTManager {
     this.activeCursor = 0;
     this.stage1Forked = false;
     this.lastExploitEvent = null;
+    this.peakChampionParams = null;
+    this.peakChampionElo = 1000;
+    this.peakChampionIteration = 0;
+    this.peakChampionMorphology = null;
 
     // Slight diversity in initial PBT hyperparameters across population members
     const lrMultipliers = [1.0, 0.75, 1.3, 0.9, 1.15, 0.65];
@@ -139,12 +161,14 @@ export class PBTManager {
 
     for (let i = 0; i < this.populationSize; i++) {
       const net = new RL2ActorCritic(DEFAULT_RL2_ARCH, seed + i * 977 + 13);
+      const glicko = createDefaultGlicko2(1000);
       this.agents.push({
         id: i,
         label: `PBT-${i + 1}`,
         params: net.cloneParams(),
-        elo: 1000,
-        bestElo: 1000,
+        elo: Math.round(glicko.rating),
+        bestElo: Math.round(glicko.rating),
+        glicko,
         iterations: 0,
         klCoef: 0.2,
         hyperparams: {
@@ -228,8 +252,10 @@ export class PBTManager {
     this.populationSize = clamped;
 
     if (this.agents.length > clamped) {
-      // Keep top-performing agents
-      this.agents.sort((a, b) => b.elo - a.elo);
+      // Keep top-performing agents ranked by conservative Glicko-2 rating
+      this.agents.sort(
+        (a, b) => this.getAgentRankScore(b) - this.getAgentRankScore(a),
+      );
       this.agents = this.agents.slice(0, clamped);
       this.agents.forEach((a, idx) => {
         a.id = idx;
@@ -244,12 +270,21 @@ export class PBTManager {
         const genes = best
           ? mutateMorphologyGenes(best.morphGenes, 0.14, () => this.rng.nextGaussian())
           : [0, 0, 0, 0, 0, 0];
+        const nextGlicko = best
+          ? createDefaultGlicko2(
+              best.glicko.rating - 10,
+              Math.min(350, Math.max(best.glicko.rd, 120)),
+              best.glicko.volatility,
+              0,
+            )
+          : createDefaultGlicko2(1000);
         this.agents.push({
           id: idx,
           label: `PBT-${idx + 1}`,
           params: baseParams,
-          elo: best ? best.elo - 10 : 1000,
-          bestElo: best ? best.elo - 10 : 1000,
+          elo: Math.round(nextGlicko.rating),
+          bestElo: Math.round(nextGlicko.rating),
+          glicko: nextGlicko,
           iterations: 0,
           klCoef: best ? best.klCoef : 0.2,
           hyperparams: best
@@ -296,6 +331,7 @@ export class PBTManager {
       const dst = this.agents[i];
       if (dst.id === src.id) continue;
       dst.params = new Float32Array(src.params);
+      dst.glicko = { ...src.glicko };
       dst.elo = src.elo;
       dst.bestElo = Math.max(dst.bestElo, src.bestElo);
       dst.klCoef = src.klCoef;
@@ -335,11 +371,39 @@ export class PBTManager {
     return { sourceAgentId: src.id, forkedIds };
   }
 
+  /**
+   * Computes conservative Glicko-2 rating (`rating - 2 * RD`) for PBT exploit/explore selection.
+   * Respects direct legacy `agent.elo` overrides when `agent.glicko` has not been updated yet.
+   */
+  public getAgentRankScore(agent: PBTAgentState): number {
+    const rating =
+      agent.glicko.rating === 1000 && agent.elo !== 1000
+        ? agent.elo
+        : agent.glicko.rating;
+    return conservativeRating({ ...agent.glicko, rating });
+  }
+
+  public updateAgentGlicko(
+    agent: PBTAgentState,
+    matches: ReadonlyArray<Glicko2Match>,
+  ): Glicko2Rating {
+    const next = updateGlicko2(agent.glicko, matches);
+    agent.glicko = next;
+    agent.elo = Math.round(next.rating);
+    if (agent.elo > agent.bestElo) {
+      agent.bestElo = agent.elo;
+    }
+    return next;
+  }
+
   public getBestAgent(): PBTAgentState {
     let best = this.agents[0];
+    let bestScore = this.getAgentRankScore(best);
     for (let i = 1; i < this.agents.length; i++) {
-      if (this.agents[i].elo > best.elo) {
+      const score = this.getAgentRankScore(this.agents[i]);
+      if (score > bestScore) {
         best = this.agents[i];
+        bestScore = score;
       }
     }
     return best;
@@ -347,9 +411,12 @@ export class PBTManager {
 
   public getWorstAgent(): PBTAgentState {
     let worst = this.agents[0];
+    let worstScore = this.getAgentRankScore(worst);
     for (let i = 1; i < this.agents.length; i++) {
-      if (this.agents[i].elo < worst.elo) {
+      const score = this.getAgentRankScore(this.agents[i]);
+      if (score < worstScore) {
         worst = this.agents[i];
+        worstScore = score;
       }
     }
     return worst;
@@ -526,8 +593,21 @@ export class PBTManager {
     if (best.id === worst.id) return null;
 
     const replacedElo = worst.elo;
+    const sourceConservative = Math.round(this.getAgentRankScore(best));
+    const replacedConservative = Math.round(this.getAgentRankScore(worst));
+    const srcRating =
+      best.glicko.rating === 1000 && best.elo !== 1000
+        ? best.elo
+        : best.glicko.rating;
+
     worst.params.set(best.params);
-    worst.elo = best.elo - 5;
+    worst.glicko = createDefaultGlicko2(
+      srcRating - 5,
+      Math.min(350, Math.max(best.glicko.rd + 15, 90)),
+      best.glicko.volatility,
+      best.glicko.matchesPlayed,
+    );
+    worst.elo = Math.round(worst.glicko.rating);
     worst.klCoef = best.klCoef;
     worst.hyperparams = this.perturbHyperparams(best.hyperparams);
     worst.freezeWarmupRemaining = enableEncOnlyWarmup ? 2 : 0;
@@ -548,14 +628,86 @@ export class PBTManager {
       iteration: globalIteration,
       replacedAgentId: worst.id,
       sourceAgentId: best.id,
-      sourceElo: Math.round(best.elo),
+      sourceElo: Math.round(srcRating),
       replacedElo: Math.round(replacedElo),
+      sourceConservativeRating: sourceConservative,
+      replacedConservativeRating: replacedConservative,
       newLr: worst.hyperparams.learningRate,
       newEntropy: worst.hyperparams.entropyCoef,
       newMorphology,
     };
     this.lastExploitEvent = ev;
     return ev;
+  }
+
+  /**
+   * Preserves an immutable copy of the peak-Elo Champion weights whenever a new Elo high is reached.
+   */
+  public recordPeakChampion(agent: PBTAgentState, iteration: number): boolean {
+    if (!this.peakChampionParams || agent.elo > this.peakChampionElo) {
+      this.peakChampionParams = new Float32Array(agent.params);
+      this.peakChampionElo = agent.elo;
+      this.peakChampionIteration = iteration;
+      this.peakChampionMorphology = cloneMorphology(agent.morphology);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Restores an agent's weights from the preserved peak-Elo Champion snapshot, halves LR,
+   * tightens KL target, and schedules a brief frozen-motor value-critic warm-up.
+   */
+  public restoreAgentFromPeakChampion(
+    agent: PBTAgentState,
+    criticWarmupIters = 2,
+  ): boolean {
+    if (!this.peakChampionParams || this.peakChampionParams.length !== agent.params.length) {
+      return false;
+    }
+    agent.params.set(this.peakChampionParams);
+    agent.hyperparams.learningRate = clamp(
+      agent.hyperparams.learningRate * 0.5,
+      5e-5,
+      1.5e-3,
+    );
+    agent.hyperparams.klTarget = clamp(
+      agent.hyperparams.klTarget * 0.65,
+      0.005,
+      0.035,
+    );
+    agent.freezeWarmupRemaining = Math.max(
+      agent.freezeWarmupRemaining,
+      Math.max(1, criticWarmupIters),
+    );
+    return true;
+  }
+
+  /**
+   * Returns peak-Elo Champion weights if they meaningfully exceed the current active best agent,
+   * ensuring exported checkpoints never degrade from late-training drift.
+   */
+  public getChampionParamsForExport(): {
+    params: Float32Array;
+    elo: number;
+    morphology: MorphologyProfile;
+    label: string;
+  } {
+    const best = this.getBestAgent();
+    if (this.peakChampionParams && this.peakChampionElo > best.elo + 15) {
+      return {
+        params: this.peakChampionParams,
+        elo: this.peakChampionElo,
+        morphology: cloneMorphology(this.peakChampionMorphology ?? best.morphology),
+        label: `Peak G${this.peakChampionIteration}`,
+      };
+    }
+    return {
+      params: best.params,
+      elo: best.elo,
+      morphology: cloneMorphology(best.morphology),
+      label: best.label,
+    };
   }
 
   public toJSON(): PBTManagerJSON {
@@ -568,8 +720,9 @@ export class PBTManager {
         id: a.id,
         label: a.label,
         weights: Array.from(a.params),
-        elo: a.elo,
-        bestElo: a.bestElo,
+        elo: Math.round(a.elo),
+        bestElo: Math.round(a.bestElo),
+        glicko: { ...a.glicko },
         iterations: a.iterations,
         klCoef: a.klCoef,
         hyperparams: { ...a.hyperparams },
@@ -599,12 +752,14 @@ export class PBTManager {
           Array.isArray(sa.morphGenes) && sa.morphGenes.length === 6
             ? [...sa.morphGenes]
             : encodeMorphologyToGenes(morph);
+        const glicko = ensureGlicko2(sa.glicko, sa.elo, sa.iterations ?? 0);
         return {
           id: sa.id ?? idx,
           label: sa.label ?? `PBT-${idx + 1}`,
           params: new Float32Array(sa.weights),
-          elo: sa.elo ?? 1000,
-          bestElo: sa.bestElo ?? sa.elo ?? 1000,
+          elo: Math.round(glicko.rating),
+          bestElo: sa.bestElo ?? Math.round(glicko.rating),
+          glicko,
           iterations: sa.iterations ?? 0,
           klCoef: sa.klCoef ?? 0.2,
           hyperparams: { ...sa.hyperparams },

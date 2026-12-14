@@ -12,6 +12,12 @@ import {
 import type { InitialPhysiologyConfig } from '../sim/physiology';
 import type { ArenaId, RulesetId, WeaponPresetId } from '../sim/types';
 import type { HighlightReplayPacket } from '../rl/highlights';
+import {
+  conservativeRating,
+  createDefaultGlicko2,
+  ensureGlicko2,
+  type Glicko2Rating,
+} from '../rl/glicko2';
 import type { GenerationMetrics, TrainerConfig } from '../rl/trainer/types';
 import type { DPPOConfig } from '../rl/v2/dppoTrainer';
 import { DEFAULT_RL2_ARCH, RL2ActorCritic, type RL2PolicyJSON } from '../rl/v2/network';
@@ -45,6 +51,7 @@ export interface CharacterProfile {
   skillTier: SkillTier;
   iterationsTrained: number;
   elo: number;
+  glicko?: Glicko2Rating;
   policyJSON: RL2PolicyJSON;
   createdAt: number;
   isStarter?: boolean;
@@ -65,6 +72,7 @@ export interface StoredSpeciesState {
   adamV: number[];
   elo: number;
   bestElo: number;
+  glicko?: Glicko2Rating;
   hof: StoredHoFEntry[];
 }
 
@@ -104,6 +112,7 @@ export interface StoredFighterRecord {
   arenaId: ArenaId;
   generation: number;
   elo: number;
+  glicko?: Glicko2Rating;
   fullBodyUnlock: number;
   paramCount: number;
   weights: number[];
@@ -244,28 +253,41 @@ export function getStarterCharacterBlueprints(): CharacterProfile[] {
     },
   ];
 
-  cachedStarters = specs.map((s, idx) => ({
-    id: s.id,
-    name: s.name,
-    title: s.title,
-    morphology: s.morph,
-    loadout: s.loadout,
-    conflictLevel: s.conflictLevel,
-    allowEscalation: s.allowEscalation,
-    skillTier: s.skillTier,
-    iterationsTrained: s.iterationsTrained,
-    elo: s.elo,
-    policyJSON: buildStarterPolicyJSON(
-      s.seed,
-      `${s.name} · ${s.title}`,
-      s.loadout,
-      s.morph,
-      s.elo,
-      s.iterationsTrained,
-    ),
-    createdAt: baseTime + idx * 1000,
-    isStarter: true,
-  }));
+  cachedStarters = specs.map((s, idx) => {
+    const starterRd =
+      s.skillTier === 'Grandmaster'
+        ? 48
+        : s.skillTier === 'Veteran'
+          ? 64
+          : s.skillTier === 'Adept'
+            ? 96
+            : 148;
+    const starterMatches = Math.max(4, Math.round(s.iterationsTrained / 12));
+    const glicko = createDefaultGlicko2(s.elo, starterRd, 0.06, starterMatches);
+    return {
+      id: s.id,
+      name: s.name,
+      title: s.title,
+      morphology: s.morph,
+      loadout: s.loadout,
+      conflictLevel: s.conflictLevel,
+      allowEscalation: s.allowEscalation,
+      skillTier: s.skillTier,
+      iterationsTrained: s.iterationsTrained,
+      elo: Math.round(glicko.rating),
+      glicko,
+      policyJSON: buildStarterPolicyJSON(
+        s.seed,
+        `${s.name} · ${s.title}`,
+        s.loadout,
+        s.morph,
+        s.elo,
+        s.iterationsTrained,
+      ),
+      createdAt: baseTime + idx * 1000,
+      isStarter: true,
+    };
+  });
 
   return cachedStarters.map((c) => structuredClone(c));
 }
@@ -417,20 +439,46 @@ export class AegisDatabase {
 
   // --- Fighter Library ---
   public async saveFighter(record: StoredFighterRecord): Promise<void> {
-    await this.putRecord('fighters', record);
+    let glicko = ensureGlicko2(record.glicko, record.elo, record.generation);
+    if (
+      record.glicko &&
+      typeof record.elo === 'number' &&
+      Number.isFinite(record.elo) &&
+      Math.round(glicko.rating) !== Math.round(record.elo)
+    ) {
+      glicko = { ...glicko, rating: record.elo };
+    }
+    const normalized: StoredFighterRecord = {
+      ...record,
+      elo: Math.round(glicko.rating),
+      glicko,
+      morphology: record.morphology ? cloneMorphology(record.morphology) : undefined,
+    };
+    await this.putRecord('fighters', normalized);
   }
 
   public async listFighters(): Promise<StoredFighterRecord[]> {
     const all = await this.getAllRecords<StoredFighterRecord>('fighters');
     for (const f of all) {
       if (f.morphology) f.morphology = cloneMorphology(f.morphology);
+      f.glicko = ensureGlicko2(f.glicko, f.elo, f.generation);
+      f.elo = Math.round(f.glicko.rating);
     }
-    return all.sort((a, b) => b.elo - a.elo || b.createdAt - a.createdAt);
+    return all.sort(
+      (a, b) =>
+        conservativeRating(b.glicko!) - conservativeRating(a.glicko!) ||
+        b.elo - a.elo ||
+        b.createdAt - a.createdAt,
+    );
   }
 
   public async getFighter(id: string): Promise<StoredFighterRecord | null> {
     const f = await this.getRecord<StoredFighterRecord>('fighters', id);
-    if (f?.morphology) f.morphology = cloneMorphology(f.morphology);
+    if (f) {
+      if (f.morphology) f.morphology = cloneMorphology(f.morphology);
+      f.glicko = ensureGlicko2(f.glicko, f.elo, f.generation);
+      f.elo = Math.round(f.glicko.rating);
+    }
     return f;
   }
 
@@ -440,8 +488,23 @@ export class AegisDatabase {
 
   // --- Persistent Named Character Cast Roster (Milestone 4.5) ---
   public async saveCharacter(profile: CharacterProfile): Promise<void> {
+    let glicko = ensureGlicko2(
+      profile.glicko,
+      profile.elo,
+      Math.max(0, Math.round(profile.iterationsTrained / 10)),
+    );
+    if (
+      profile.glicko &&
+      typeof profile.elo === 'number' &&
+      Number.isFinite(profile.elo) &&
+      Math.round(glicko.rating) !== Math.round(profile.elo)
+    ) {
+      glicko = { ...glicko, rating: profile.elo };
+    }
     const normalized: CharacterProfile = {
       ...profile,
+      elo: Math.round(glicko.rating),
+      glicko,
       morphology: cloneMorphology(profile.morphology),
     };
     await this.putRecord('characters', normalized);
@@ -451,9 +514,16 @@ export class AegisDatabase {
     const all = await this.getAllRecords<CharacterProfile>('characters');
     for (const c of all) {
       if (c.morphology) c.morphology = cloneMorphology(c.morphology);
+      c.glicko = ensureGlicko2(
+        c.glicko,
+        c.elo,
+        Math.max(0, Math.round(c.iterationsTrained / 10)),
+      );
+      c.elo = Math.round(c.glicko.rating);
     }
     return all.sort(
       (a, b) =>
+        conservativeRating(b.glicko!) - conservativeRating(a.glicko!) ||
         b.elo - a.elo ||
         b.iterationsTrained - a.iterationsTrained ||
         b.createdAt - a.createdAt,
@@ -462,7 +532,15 @@ export class AegisDatabase {
 
   public async getCharacter(id: string): Promise<CharacterProfile | null> {
     const c = await this.getRecord<CharacterProfile>('characters', id);
-    if (c?.morphology) c.morphology = cloneMorphology(c.morphology);
+    if (c) {
+      if (c.morphology) c.morphology = cloneMorphology(c.morphology);
+      c.glicko = ensureGlicko2(
+        c.glicko,
+        c.elo,
+        Math.max(0, Math.round(c.iterationsTrained / 10)),
+      );
+      c.elo = Math.round(c.glicko.rating);
+    }
     return c;
   }
 

@@ -17,6 +17,7 @@ import {
 } from '../../sim/morphology';
 import type { ArenaId, MatchFormat, WeaponPresetId } from '../../sim/types';
 import type { CharacterProfile, SkillTier } from '../../storage/db';
+import { fromLegacyElo, type Glicko2Rating } from '../glicko2';
 import { SeededPRNG } from '../prng';
 import type { RL2PolicyJSON } from './network';
 import { PLRArchive, type PLRArchiveStats, type TaskSpec } from './plrCurriculum';
@@ -69,11 +70,19 @@ export interface StageDirectives {
   fullBodyUnlock: number;
   shapingWeight: number;
   psiEnabled: boolean;
+  /** Smooth probability [0..1] of sampling a hard PSI start (ramps across 100+ iters) */
+  psiProbability: number;
+  /** Smooth arena complexity ramp [0..1] across Veteran/Grandmaster */
+  arenaComplexity: number;
+  /** Cosine LR decay factor combined with collapse guardrail LR scaling */
+  lrScale: number;
+  /** KL target tightening factor (1.0 normal, tightened when collapse guardrail activates) */
+  klTargetScale: number;
   usePFSP: boolean;
   hiddenConflictEnabled: boolean;
   perturbationsEnabled: boolean;
   numLoops: number;
-  /** Stage-aware fast training bout duration cap (6.5s Novice -> 10-12s Adept+) */
+  /** Stage-aware fast training bout duration cap (smoothly ramps 6.5s Novice -> 10-12s Adept+) */
   maxBoutSeconds: number;
   /** True while Novice Stage-1 should route 100% of rollouts to Agent 0 before PBT auto-fork */
   singleAgentStage1Active: boolean;
@@ -82,6 +91,7 @@ export interface StageDirectives {
 export interface IterationObservation {
   iteration: number;
   elo: number;
+  glicko?: Glicko2Rating;
   winRateVsScripted: number; // [0..1]
   overallWinRate: number; // [0..1]
   meanTDRegret?: number;
@@ -97,6 +107,12 @@ export interface AutoCurriculumSnapshot {
   isComplete: boolean;
   metaLoopEnabled: boolean;
   stage1Forked: boolean;
+  peakChampionElo: number;
+  peakChampionIter: number;
+  rollingElo: number;
+  guardrailActivations: number;
+  lrScale: number;
+  klTargetScale: number;
   milestonesEmitted: SkillTier[];
   plrStats: PLRArchiveStats;
   directives: StageDirectives;
@@ -231,8 +247,18 @@ export class AutoCurriculumRunner {
 
   private rng: SeededPRNG;
   private stageIdx = 0; // 0=Novice, 1=Adept, 2=Veteran, 3=Grandmaster
+  private stageEnteredIter = 0;
   private currentIteration = 0;
   private lastElo = 1000;
+  private rollingElo = 1000;
+  private rollingEloInitialized = false;
+  public peakChampionElo = 1000;
+  public peakChampionIter = 0;
+  public peakChampionPolicy: RL2PolicyJSON | null = null;
+  public guardrailActivations = 0;
+  private guardrailLrScale = 1.0;
+  private guardrailKlScale = 1.0;
+  private lastGuardrailIter = -999;
   public stage1Forked = false;
   private emittedMilestoneIndices = new Set<number>();
   private emittedTiers: SkillTier[] = [];
@@ -280,13 +306,37 @@ export class AutoCurriculumRunner {
     );
   }
 
+  private getTransitionWindowIters(): number {
+    // Ramp smoothly over ~120 iterations on 1000+ iter budgets (scales gracefully for shorter budgets)
+    return Math.max(15, Math.min(140, Math.round(this.config.targetIterations * 0.14)));
+  }
+
+  private getStageBlend(): number {
+    const windowIters = this.getTransitionWindowIters();
+    return clamp((this.currentIteration - this.stageEnteredIter) / windowIters, 0, 1);
+  }
+
+  public getCosineLrScale(): number {
+    const prog = this.getProgressFraction();
+    const minRatio = 0.15;
+    const cosine = minRatio + (1 - minRatio) * 0.5 * (1 + Math.cos(Math.PI * prog));
+    return clamp(cosine * this.guardrailLrScale, 0.05, 1.0);
+  }
+
+  public getKlTargetScale(): number {
+    return this.guardrailKlScale;
+  }
+
   /**
-   * Computes current stage hyperparameters (fullBodyUnlock, shaping decay, arena pool,
-   * PSI/PFSP flags, perturbation toggles, and multi-loop Meta-RL count).
+   * Computes smoothly ramped stage hyperparameters (fullBodyUnlock, shaping decay, PSI probability,
+   * arena complexity, cosine LR decay + collapse guardrail scales, and multi-loop Meta-RL count).
    */
   public getDirectives(): StageDirectives {
     const prog = this.getProgressFraction();
     const stage = this.stage;
+    const blend = this.getStageBlend();
+    const lrScale = this.getCosineLrScale();
+    const klTargetScale = this.guardrailKlScale;
     const singleAgentStage1Active =
       Boolean(this.config.fastStage1SingleAgent) &&
       this.stageIdx === 0 &&
@@ -299,8 +349,12 @@ export class AutoCurriculumRunner {
         stageIndex: 0,
         arenaPool: ['flat_duel'],
         fullBodyUnlock: 0.35 + 0.4 * localT, // 0.35 -> 0.75
-        shapingWeight: this.config.baseShapingWeight * (1.0 - 0.1 * localT),
+        shapingWeight: this.config.baseShapingWeight * (1.0 - 0.15 * localT), // 1.0 -> 0.85
         psiEnabled: false,
+        psiProbability: 0,
+        arenaComplexity: 0,
+        lrScale,
+        klTargetScale,
         usePFSP: false,
         hiddenConflictEnabled: false,
         perturbationsEnabled: false,
@@ -311,15 +365,21 @@ export class AutoCurriculumRunner {
     }
 
     if (stage === 'Adept') {
-      const localT = clamp((prog - 0.15) / 0.3, 0, 1);
-      const decay = 1.0 - 0.85 * localT; // 1.0 -> 0.15
+      // Smoothly ramp fullBodyUnlock 0.75 -> 1.0, shaping 0.85 -> 0.25, PSI prob 0.0 -> 0.55, bout 6.5s -> 10.0s
+      const localT = Math.max(blend, clamp((prog - 0.15) / 0.3, 0, 1));
+      const shapingMult = 0.85 - 0.6 * localT; // 0.85 -> 0.25
+      const psiProb = 0.05 + 0.5 * blend; // smooth ramp from 5% -> 55%
       return {
         stage,
         stageIndex: 1,
         arenaPool: ['flat_duel'],
-        fullBodyUnlock: 1.0,
-        shapingWeight: this.config.baseShapingWeight * decay,
+        fullBodyUnlock: 0.75 + 0.25 * blend,
+        shapingWeight: this.config.baseShapingWeight * shapingMult,
         psiEnabled: true,
+        psiProbability: psiProb,
+        arenaComplexity: 0,
+        lrScale,
+        klTargetScale,
         usePFSP: true,
         hiddenConflictEnabled: false,
         perturbationsEnabled: false,
@@ -330,18 +390,28 @@ export class AutoCurriculumRunner {
     }
 
     if (stage === 'Veteran') {
+      // Progressively expand arena complexity across the transition window rather than a sudden 5-arena shock
+      const unlockedCount = Math.min(
+        VETERAN_ARENAS.length,
+        2 + Math.floor(blend * (VETERAN_ARENAS.length - 1.5)),
+      );
+      const activeArenas = VETERAN_ARENAS.slice(0, unlockedCount);
       return {
         stage,
         stageIndex: 2,
-        arenaPool: [...VETERAN_ARENAS],
+        arenaPool: activeArenas,
         fullBodyUnlock: 1.0,
-        shapingWeight: this.config.baseShapingWeight * 0.15,
+        shapingWeight: this.config.baseShapingWeight * (0.25 - 0.1 * blend), // 0.25 -> 0.15
         psiEnabled: true,
+        psiProbability: 0.55 + 0.3 * blend, // 0.55 -> 0.85
+        arenaComplexity: blend,
+        lrScale,
+        klTargetScale,
         usePFSP: true,
-        hiddenConflictEnabled: true,
-        perturbationsEnabled: true,
+        hiddenConflictEnabled: blend >= 0.35,
+        perturbationsEnabled: blend >= 0.25,
         numLoops: 1,
-        maxBoutSeconds: 11.0,
+        maxBoutSeconds: 10.0 + 1.0 * blend,
         singleAgentStage1Active: false,
       };
     }
@@ -356,13 +426,17 @@ export class AutoCurriculumRunner {
       stageIndex: 3,
       arenaPool: [...VETERAN_ARENAS],
       fullBodyUnlock: 1.0,
-      shapingWeight: this.config.baseShapingWeight * 0.1,
+      shapingWeight: this.config.baseShapingWeight * (0.15 - 0.05 * blend), // 0.15 -> 0.10
       psiEnabled: true,
+      psiProbability: 0.85 + 0.15 * blend, // 0.85 -> 1.0
+      arenaComplexity: 1.0,
+      lrScale,
+      klTargetScale,
       usePFSP: true,
       hiddenConflictEnabled: true,
       perturbationsEnabled: true,
       numLoops,
-      maxBoutSeconds: 12.0,
+      maxBoutSeconds: 11.0 + 1.0 * blend,
       singleAgentStage1Active: false,
     };
   }
@@ -375,9 +449,12 @@ export class AutoCurriculumRunner {
     const dir = this.getDirectives();
     const generate = (): TaskSpec => {
       this.taskCounter += 1;
-      const arenaId =
-        dir.arenaPool[Math.floor(this.rng.next() * dir.arenaPool.length)] ??
-        'flat_duel';
+      // Smoothly blend exotic arena sampling weight with arenaComplexity so flat_duel skills don't catastrophically forget
+      const useFlatAnchor =
+        this.stageIdx === 2 && this.rng.next() > 0.25 + 0.65 * dir.arenaComplexity;
+      const arenaId = useFlatAnchor
+        ? 'flat_duel'
+        : dir.arenaPool[Math.floor(this.rng.next() * dir.arenaPool.length)] ?? 'flat_duel';
       const loadout =
         this.stageIdx === 0
           ? this.config.baseLoadout
@@ -398,7 +475,9 @@ export class AutoCurriculumRunner {
         ? 'hidden_random'
         : this.config.baseConflictLevel;
       const matchFormat: MatchFormat =
-        this.stageIdx >= 2 && this.rng.next() < 0.25 ? '1v2' : '1v1';
+        this.stageIdx >= 2 && this.rng.next() < 0.25 * dir.arenaComplexity
+          ? '1v2'
+          : '1v1';
 
       return {
         id: `plr-${this.stage.toLowerCase()}-${this.taskCounter}`,
@@ -417,8 +496,9 @@ export class AutoCurriculumRunner {
   }
 
   /**
-   * Ingests iteration telemetry, updates PLR regret if provided, advances competence-gated stages,
-   * and returns any newly crossed Skill-Tier milestone checkpoints to save.
+   * Ingests iteration telemetry, updates PLR regret, tracks Peak-Elo Champion & rolling Elo
+   * collapse guardrail (>50 Elo drop below peak -> tighten KL / halve LR / request peak rollback),
+   * advances competence-gated stages, and emits immutable Skill-Tier milestone checkpoints.
    */
   public recordIteration(
     obs: IterationObservation,
@@ -427,10 +507,55 @@ export class AutoCurriculumRunner {
     stageChanged: boolean;
     newStage: CurriculumStage;
     autoForkTriggered: boolean;
+    stabilizationTriggered: boolean;
+    shouldRestorePeakWeights: boolean;
+    criticWarmupIters: number;
+    peakChampionElo: number;
+    rollingElo: number;
     emittedCheckpoints: CharacterProfile[];
   } {
     this.currentIteration = Math.max(this.currentIteration, obs.iteration);
     this.lastElo = obs.elo;
+
+    // Update rolling eval Elo EMA (smoothing 0.35 after first reading)
+    if (!this.rollingEloInitialized) {
+      this.rollingElo = obs.elo;
+      this.rollingEloInitialized = true;
+    } else {
+      this.rollingElo = this.rollingElo * 0.65 + obs.elo * 0.35;
+    }
+
+    // Separate Peak-Elo Champion preservation
+    if (obs.elo > this.peakChampionElo) {
+      this.peakChampionElo = obs.elo;
+      this.peakChampionIter = this.currentIteration;
+      if (buildPolicyJSON) {
+        this.peakChampionPolicy = buildPolicyJSON(this.stage);
+      }
+      // Gently relax KL tightening once policy surpasses previous peak
+      this.guardrailKlScale = Math.min(1.0, this.guardrailKlScale * 1.05);
+    }
+
+    // Automatic Elo-Collapse Stabilization Guardrail:
+    // If rolling eval Elo drops > 50 points below peak Champion Elo, tighten klTarget,
+    // halve LR scale, and request peak-weight restore with brief value-critic warm-up!
+    let stabilizationTriggered = false;
+    let shouldRestorePeakWeights = false;
+    let criticWarmupIters = 0;
+    const eloDropFromPeak = this.peakChampionElo - this.rollingElo;
+    if (
+      eloDropFromPeak > 50 &&
+      this.currentIteration - this.lastGuardrailIter >= 6
+    ) {
+      stabilizationTriggered = true;
+      shouldRestorePeakWeights = true;
+      criticWarmupIters = 2;
+      this.guardrailActivations += 1;
+      this.lastGuardrailIter = this.currentIteration;
+      this.guardrailLrScale = Math.max(0.25, this.guardrailLrScale * 0.5);
+      this.guardrailKlScale = Math.max(0.45, this.guardrailKlScale * 0.65);
+    }
+
     const prog = this.getProgressFraction();
 
     if (obs.evaluatedTask && obs.meanTDRegret !== undefined) {
@@ -448,6 +573,7 @@ export class AutoCurriculumRunner {
       const passedIterGate = this.currentIteration >= forkIterFloor || prog >= 0.15;
       if (passedCompetence || passedIterGate) {
         this.stageIdx = 1;
+        this.stageEnteredIter = this.currentIteration;
         if (this.config.fastStage1SingleAgent && !this.stage1Forked) {
           this.stage1Forked = true;
           autoForkTriggered = true;
@@ -457,11 +583,13 @@ export class AutoCurriculumRunner {
     if (this.stageIdx === 1) {
       if ((obs.elo >= 1120 && obs.overallWinRate >= 0.55) || prog >= 0.4) {
         this.stageIdx = 2;
+        this.stageEnteredIter = this.currentIteration;
       }
     }
     if (this.stageIdx === 2) {
       if (obs.elo >= 1220 || prog >= 0.72) {
         this.stageIdx = 3;
+        this.stageEnteredIter = this.currentIteration;
       }
     }
 
@@ -485,6 +613,15 @@ export class AutoCurriculumRunner {
 
         if (buildPolicyJSON) {
           const policyJSON = buildPolicyJSON(tier);
+          const checkpointElo = Math.round(
+            Math.max(this.lastElo, this.peakChampionElo),
+          );
+          const checkpointGlicko: Glicko2Rating = obs.glicko
+            ? {
+                ...obs.glicko,
+                rating: Math.max(obs.glicko.rating, checkpointElo),
+              }
+            : fromLegacyElo(checkpointElo, Math.min(24, this.currentIteration));
           const checkpoint: CharacterProfile = {
             id: `char-${this.config.characterName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${tier.toLowerCase()}-i${this.currentIteration}-${Date.now()}`,
             name: `${this.config.characterName} (${tier})`,
@@ -495,7 +632,8 @@ export class AutoCurriculumRunner {
             allowEscalation: this.config.allowEscalation,
             skillTier: tier,
             iterationsTrained: this.currentIteration,
-            elo: Math.round(this.lastElo),
+            elo: Math.round(checkpointGlicko.rating),
+            glicko: checkpointGlicko,
             policyJSON,
             createdAt: Date.now(),
           };
@@ -508,6 +646,11 @@ export class AutoCurriculumRunner {
       stageChanged: this.stageIdx !== prevStageIdx,
       newStage: this.stage,
       autoForkTriggered,
+      stabilizationTriggered,
+      shouldRestorePeakWeights,
+      criticWarmupIters,
+      peakChampionElo: this.peakChampionElo,
+      rollingElo: this.rollingElo,
       emittedCheckpoints,
     };
   }
@@ -522,6 +665,12 @@ export class AutoCurriculumRunner {
       isComplete: this.isComplete,
       metaLoopEnabled: this.config.metaLoopEnabled,
       stage1Forked: this.stage1Forked,
+      peakChampionElo: Math.round(this.peakChampionElo),
+      peakChampionIter: this.peakChampionIter,
+      rollingElo: Math.round(this.rollingElo),
+      guardrailActivations: this.guardrailActivations,
+      lrScale: this.getCosineLrScale(),
+      klTargetScale: this.guardrailKlScale,
       milestonesEmitted: [...this.emittedTiers],
       plrStats: this.plr.getStats(),
       directives: this.getDirectives(),
@@ -533,8 +682,18 @@ export class AutoCurriculumRunner {
       this.config.targetIterations = Math.floor(newTargetIterations);
     }
     this.stageIdx = 0;
+    this.stageEnteredIter = 0;
     this.currentIteration = 0;
     this.lastElo = 1000;
+    this.rollingElo = 1000;
+    this.rollingEloInitialized = false;
+    this.peakChampionElo = 1000;
+    this.peakChampionIter = 0;
+    this.peakChampionPolicy = null;
+    this.guardrailActivations = 0;
+    this.guardrailLrScale = 1.0;
+    this.guardrailKlScale = 1.0;
+    this.lastGuardrailIter = -999;
     this.stage1Forked = false;
     this.emittedMilestoneIndices.clear();
     this.emittedTiers = [];

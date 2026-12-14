@@ -11,6 +11,12 @@ import {
   type StoredSpeciesState,
 } from '../../storage/db';
 import type { HighlightReplayPacket } from '../highlights';
+import {
+  ensureGlicko2,
+  fromLegacyElo,
+  updateGlicko2,
+  type Glicko2Match,
+} from '../glicko2';
 import { DEFAULT_POLICY_ARCH, NeuralPolicy, type SerializedNeuralPolicy } from '../network';
 import {
   createHeldOutBot,
@@ -27,7 +33,6 @@ import {
 } from './coEvolution';
 import {
   computeBoutActualScore,
-  computeUpdatedElo,
   type EloMatchPlan,
   selectEloLadderMatches,
 } from './eloLadder';
@@ -93,8 +98,9 @@ function serializeSpecies(s: SpeciesOptimizerState): StoredSpeciesState {
     prevGenWeights: Array.from(s.prevGenWeights),
     adamM: Array.from(s.adamM),
     adamV: Array.from(s.adamV),
-    elo: s.elo,
-    bestElo: s.bestElo,
+    elo: Math.round(s.glicko.rating),
+    bestElo: Math.round(s.bestElo),
+    glicko: { ...s.glicko },
     hof: s.hof.map((h) => ({
       id: h.id,
       generation: h.generation,
@@ -119,8 +125,9 @@ function hydrateSpecies(
   }
   if (stored.adamM.length === expectedParams) s.adamM.set(stored.adamM);
   if (stored.adamV.length === expectedParams) s.adamV.set(stored.adamV);
-  s.elo = stored.elo;
-  s.bestElo = stored.bestElo;
+  s.glicko = ensureGlicko2(stored.glicko, stored.elo);
+  s.elo = Math.round(s.glicko.rating);
+  s.bestElo = Math.max(stored.bestElo, s.elo);
   s.hof = stored.hof
     .filter((h) => h.weights.length === expectedParams)
     .map((h) => ({
@@ -310,10 +317,12 @@ export class ESTrainer {
       isStressTesting: this.isStressTesting,
       isRunningTournament: this.isRunningTournament,
       generation: this.generation,
-      championElo: Math.round(this.redSpecies.elo),
+      championElo: Math.round(this.redSpecies.glicko.rating),
       bestElo: Math.round(this.redSpecies.bestElo),
-      blueChampionElo: Math.round(this.blueSpecies.elo),
+      championGlicko: { ...this.redSpecies.glicko },
+      blueChampionElo: Math.round(this.blueSpecies.glicko.rating),
       blueBestElo: Math.round(this.blueSpecies.bestElo),
+      blueChampionGlicko: { ...this.blueSpecies.glicko },
       paramCount: this.policy.paramCount,
       activeStage: this.getActiveStage(),
       activeTerrainStage: this.getActiveTerrainStage(),
@@ -538,7 +547,8 @@ export class ESTrainer {
       rulesetId: this.config.simEnv.rulesetId,
       arenaId: this.getActiveTerrainStage(),
       generation: this.generation,
-      elo: Math.round(species.elo),
+      elo: Math.round(species.glicko.rating),
+      glicko: { ...species.glicko },
       fullBodyUnlock: this.getEffectiveFullBodyUnlock(),
       paramCount: species.theta.length,
       weights: Array.from(species.theta),
@@ -561,9 +571,10 @@ export class ESTrainer {
     target.prevGenWeights.set(record.weights);
     target.adamM.fill(0);
     target.adamV.fill(0);
-    target.elo = record.elo;
-    target.bestElo = Math.max(target.bestElo, record.elo);
-    pushHoFSnapshot(target, record.generation, record.elo);
+    target.glicko = ensureGlicko2(record.glicko, record.elo);
+    target.elo = Math.round(target.glicko.rating);
+    target.bestElo = Math.max(target.bestElo, target.elo);
+    pushHoFSnapshot(target, record.generation, target.elo);
     if (targetSide === 'red') {
       this.policy.setParams(target.theta);
       this.generation = Math.max(this.generation, record.generation);
@@ -601,10 +612,11 @@ export class ESTrainer {
     this.redSpecies.adamM.fill(0);
     this.redSpecies.adamV.fill(0);
     this.generation = parsed.metadata?.generation ?? this.generation;
-    this.redSpecies.elo = parsed.metadata?.elo ?? 1000;
+    this.redSpecies.glicko = fromLegacyElo(parsed.metadata?.elo ?? 1000);
+    this.redSpecies.elo = Math.round(this.redSpecies.glicko.rating);
     this.redSpecies.bestElo = Math.max(this.redSpecies.bestElo, this.redSpecies.elo);
     pushHoFSnapshot(this.redSpecies, this.generation, this.redSpecies.elo);
-    this.statusNote = `Loaded fighter (Gen ${this.generation}, Elo ${Math.round(this.redSpecies.elo)})`;
+    this.statusNote = `Loaded fighter (Gen ${this.generation}, Rating ${Math.round(this.redSpecies.elo)})`;
     this.emitChampionUpdate();
     this.emitSnapshot();
     return { generation: this.generation, elo: Math.round(this.redSpecies.elo) };
@@ -1151,23 +1163,31 @@ export class ESTrainer {
     }
     this.accumulateHeatmap(guardPoints);
 
-    // Update Red & Blue Elo via Adaptive Climbing Ladder (anchors + rated HoF milestones + co-evo rivals)
+    // Update Red & Blue Glicko-2 ratings via Adaptive Climbing Ladder
     const updateSpeciesElo = (
       species: SpeciesOptimizerState,
       matches: EloMatchPlan[],
       eloResults: WorkerTaskResult[],
     ) => {
-      const outcomes = [];
+      const glickoMatches: Glicko2Match[] = [];
       for (let b = 0; b < matches.length; b++) {
         const r = eloResults[b];
         if (!r) continue;
-        outcomes.push({
-          opponentElo: matches[b].opponentElo,
-          actualScore: computeBoutActualScore(r),
-          weight: matches[b].weight,
+        const rawScore = computeBoutActualScore(r);
+        const discreteScore: 0 | 0.5 | 1 =
+          rawScore >= 0.7 ? 1 : rawScore <= 0.3 ? 0 : 0.5;
+        glickoMatches.push({
+          opponent: {
+            rating: matches[b].opponentElo,
+            rd: 80,
+            volatility: 0.06,
+            matchesPlayed: 12,
+          },
+          score: discreteScore,
         });
       }
-      species.elo = computeUpdatedElo(species.elo, outcomes);
+      species.glicko = updateGlicko2(species.glicko, glickoMatches);
+      species.elo = Math.round(species.glicko.rating);
       if (species.elo > species.bestElo) {
         species.bestElo = species.elo;
       }
@@ -1230,8 +1250,9 @@ export class ESTrainer {
 
     const metrics: GenerationMetrics = {
       generation: this.generation,
-      elo: Math.round(this.redSpecies.elo),
-      blueElo: coEvo ? Math.round(this.blueSpecies.elo) : undefined,
+      elo: Math.round(this.redSpecies.glicko.rating),
+      rd: Math.round(this.redSpecies.glicko.rd),
+      blueElo: coEvo ? Math.round(this.blueSpecies.glicko.rating) : undefined,
       meanFitness: Number(meanFitness.toFixed(3)),
       bestFitness: Number(bestFitness.toFixed(3)),
       winRate: (winSum / redCandCount) * 100,

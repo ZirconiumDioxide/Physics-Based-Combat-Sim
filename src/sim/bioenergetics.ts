@@ -7,6 +7,14 @@
 import { clamp } from './math';
 
 export const MECHANICAL_EFFICIENCY = 0.25;
+export const ECCENTRIC_EFFICIENCY = 1.25;
+export const MAX_PEAK_METS = 30.0;
+export const ATP_PCR_J_PER_KG = 480;
+export const ANAEROBIC_CAPACITY_J_PER_KG = 1400;
+/** Local working skeletal muscle fraction (~25% prime movers recruited in combat) concentrates PCr turnover ~4.0x. */
+const ACTIVE_MUSCLE_PCR_FACTOR = 4.0;
+/** Post-exercise EPOC / anaerobic debt multiplier (~2.1x O2 deficit due to lactate clearance & thermogenesis). */
+const EPOC_DEBT_MULTIPLIER = 2.1;
 export const JOULES_PER_KCAL = 4184;
 export const DEFAULT_VO2_MAX = 48; // mL / kg / min (standard athletic human)
 export const MIN_VO2_MAX = 25;
@@ -24,16 +32,16 @@ export interface BioenergeticsState {
   maxAerobicWatts: number;
   /** Current blood-coupled aerobic metabolic ceiling (W): maxAerobicWatts * bloodFraction */
   effectiveAerobicWatts: number;
-  /** Phosphocreatine alactic burst reserve (J), max = massKg * 160 */
+  /** Phosphocreatine alactic burst reserve (J), max = massKg * 480 */
   atpPcrJ: number;
   atpPcrMaxJ: number;
   /** Cumulative glycolytic / EPOC oxygen debt (J) */
   oxygenDebtJ: number;
-  /** Anaerobic capacity threshold before severe acidosis (J): massKg * 450 */
+  /** Anaerobic capacity threshold before severe acidosis (J): massKg * 1400 */
   anaerobicCapacityJ: number;
   /** Smoothed mechanical joint + locomotion power output (W) */
   mechanicalWatts: number;
-  /** Smoothed total metabolic power expenditure (W): P_mech / 0.25 + P_basal */
+  /** Smoothed total metabolic power expenditure (W): P_conc/0.25 + P_ecc/1.25 + P_iso + P_basal */
   metabolicWatts: number;
   /** Instantaneous smoothed Metabolic Equivalent of Task (P_met / basalWatts) */
   instantMET: number;
@@ -115,8 +123,8 @@ export function createBioenergeticsState(
   const maxAerobicWatts = computeMaxAerobicWatts(safeMass, safeVo2);
   const effectiveVo2Max = safeVo2 * bloodFrac;
   const effectiveAerobicWatts = maxAerobicWatts * bloodFrac;
-  const atpPcrMaxJ = safeMass * 160;
-  const anaerobicCapacityJ = safeMass * 450;
+  const atpPcrMaxJ = safeMass * ATP_PCR_J_PER_KG;
+  const anaerobicCapacityJ = safeMass * ANAEROBIC_CAPACITY_J_PER_KG;
 
   return {
     massKg: safeMass,
@@ -143,10 +151,11 @@ export function createBioenergeticsState(
 
 /**
  * Advances the 3-compartment bioenergetics model for one physics substep:
- *  1. Computes metabolic power P_met = P_mech / 0.25 + P_basal
+ *  1. Computes metabolic power P_met = min(30 * P_basal, P_conc/0.25 + extraMetW + P_basal)
+ *     where extraMetW carries eccentric braking (P_ecc / 1.25) + isometric holding cost.
  *  2. Scales effective aerobic delivery directly by bloodFraction (hemodynamic coupling)
- *  3. Draws from effectiveAerobicWatts -> excess draws from ATP-PCr -> once ATP-PCr < 25%,
- *     remaining excess accrues EPOC oxygenDebtJ
+ *  3. Draws from effectiveAerobicWatts -> excess draws from local working-muscle ATP-PCr ->
+ *     below 25% ATP-PCr, glycolytic pathway shoulders the load and accrues EPOC oxygenDebtJ
  *  4. When P_met < effectiveAerobicWatts, aerobic surplus recharges ATP-PCr first,
  *     then clears oxygenDebtJ (EPOC recovery)
  */
@@ -156,19 +165,29 @@ export function stepBioenergetics(
   dt: number,
   bloodFraction = 1.0,
   stress = 0,
+  extraMetabolicWatts = 0,
 ): void {
   if (!Number.isFinite(dt) || dt <= 0) return;
 
   const bloodFrac = clamp(bloodFraction, 0, 1);
   const safeMechW = Math.max(0, Number.isFinite(mechanicalWatts) ? mechanicalWatts : 0);
+  const safeExtraMetW = Math.max(
+    0,
+    Number.isFinite(extraMetabolicWatts) ? extraMetabolicWatts : 0,
+  );
   const safeStress = clamp(stress, 0, 1);
 
   state.effectiveVo2Max = state.vo2Max * bloodFrac;
   state.effectiveAerobicWatts = state.maxAerobicWatts * bloodFrac;
 
-  // Total metabolic rate: real joint/locomotion mechanical work at 25% muscular efficiency + basal
+  // Total metabolic rate: concentric work (eta=0.25) + eccentric/isometric metabolic watts + basal,
+  // capped at realistic physiological ceiling (~30 METs) so contact spikes never produce unphysical spikes.
   const basalWithStress = state.basalWatts * (1 + 0.12 * safeStress);
-  const rawMetWatts = safeMechW / MECHANICAL_EFFICIENCY + basalWithStress;
+  const maxMetWatts = state.basalWatts * MAX_PEAK_METS;
+  const rawMetWatts = Math.min(
+    maxMetWatts,
+    safeMechW / MECHANICAL_EFFICIENCY + safeExtraMetW + basalWithStress,
+  );
   const rawMET = rawMetWatts / Math.max(1, state.basalWatts);
 
   // Smooth telemetry with ~0.10s time constant while keeping exact thermodynamic energy accounting
@@ -192,21 +211,22 @@ export function stepBioenergetics(
     const lowPcrThreshold = state.atpPcrMaxJ * 0.25;
 
     if (state.atpPcrJ > lowPcrThreshold) {
+      const pcrCostJ = excessJ * ACTIVE_MUSCLE_PCR_FACTOR;
       const availHigh = state.atpPcrJ - lowPcrThreshold;
-      const takenHigh = Math.min(excessJ, availHigh);
+      const takenHigh = Math.min(pcrCostJ, availHigh);
       state.atpPcrJ -= takenHigh;
-      const remainder = excessJ - takenHigh;
-      if (remainder > 0) {
+      const remainderMetJ = Math.max(0, excessJ - takenHigh / ACTIVE_MUSCLE_PCR_FACTOR);
+      if (remainderMetJ > 0) {
         // Below 25% ATP-PCr, glycolytic pathway shoulders the bulk and accrues EPOC oxygen debt
-        const takenLow = Math.min(state.atpPcrJ, remainder * 0.25);
+        const takenLow = Math.min(state.atpPcrJ, remainderMetJ * 0.25 * ACTIVE_MUSCLE_PCR_FACTOR);
         state.atpPcrJ -= takenLow;
-        state.oxygenDebtJ += remainder - takenLow;
+        state.oxygenDebtJ += remainderMetJ * 0.75 * EPOC_DEBT_MULTIPLIER;
       }
     } else {
       // ATP-PCr < 25%: primary anaerobic glycolysis accrues EPOC oxygen debt
-      const takenLow = Math.min(state.atpPcrJ, excessJ * 0.22);
+      const takenLow = Math.min(state.atpPcrJ, excessJ * 0.22 * ACTIVE_MUSCLE_PCR_FACTOR);
       state.atpPcrJ -= takenLow;
-      state.oxygenDebtJ += excessJ - takenLow;
+      state.oxygenDebtJ += excessJ * 0.78 * EPOC_DEBT_MULTIPLIER;
     }
 
     state.atpPcrJ = clamp(state.atpPcrJ, 0, state.atpPcrMaxJ);
@@ -215,16 +235,19 @@ export function stepBioenergetics(
     state.exceedingVo2Max = false;
     const surplusJ = -netDemandW * dt;
 
-    // 1. Recharge phosphocreatine (ATP-PCr) first
+    // 1. Recharge phosphocreatine (ATP-PCr) first during lulls / neutral measure
     const pcrDeficit = Math.max(0, state.atpPcrMaxJ - state.atpPcrJ);
     const pcrEfficiency = 0.55;
-    const pcrGain = Math.min(pcrDeficit, surplusJ * pcrEfficiency);
+    const pcrGain = Math.min(pcrDeficit, surplusJ * pcrEfficiency * ACTIVE_MUSCLE_PCR_FACTOR);
     state.atpPcrJ += pcrGain;
-    const surplusAfterPcr = Math.max(0, surplusJ - pcrGain / pcrEfficiency);
+    const surplusAfterPcr = Math.max(
+      0,
+      surplusJ - pcrGain / (pcrEfficiency * ACTIVE_MUSCLE_PCR_FACTOR),
+    );
 
     // 2. Clear EPOC Oxygen Debt with remaining aerobic surplus
     if (surplusAfterPcr > 0 && state.oxygenDebtJ > 0) {
-      const epocClear = Math.min(state.oxygenDebtJ, surplusAfterPcr * 0.48);
+      const epocClear = Math.min(state.oxygenDebtJ, surplusAfterPcr * 0.48 * EPOC_DEBT_MULTIPLIER);
       state.oxygenDebtJ = Math.max(0, state.oxygenDebtJ - epocClear);
     }
   }

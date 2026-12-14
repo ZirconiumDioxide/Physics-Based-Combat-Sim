@@ -4,6 +4,7 @@ import { Activity, Camera, Crosshair, Sliders, Wrench, X } from 'lucide-react';
 import type { CameraMode } from '../src/render/CombatRenderer';
 import type { ManualManeuverId } from '../src/sim/types';
 import type { HudSnapshot } from './HudOverlay';
+import { InfoTooltip } from './InfoTooltip';
 import type { SandboxControlsState } from './MatchSetupDrawer';
 
 interface DebugDrawerProps {
@@ -148,35 +149,47 @@ export function DebugDrawer({
                   </div>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-slate-300">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">MET</span>
+                      <InfoTooltip term="met_intensity" className="text-slate-500">
+                        MET
+                      </InfoTooltip>
                       <span className={bio?.exceedingVo2Max ? 'text-amber-300' : 'text-slate-100'}>
                         {met.toFixed(1)} <span className="text-slate-500">pk {peakMet.toFixed(1)}</span>
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">VO₂ max</span>
+                      <InfoTooltip term="vo2_max" className="text-slate-500">
+                        VO₂ max
+                      </InfoTooltip>
                       <span className={effVo2 < baseVo2 * 0.9 ? 'text-rose-300' : 'text-slate-100'}>
                         {effVo2.toFixed(0)}/{baseVo2.toFixed(0)}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">ATP-PCr</span>
+                      <InfoTooltip term="atp_pcr" className="text-slate-500">
+                        ATP-PCr
+                      </InfoTooltip>
                       <span className={atpPct < 30 ? 'text-amber-300' : 'text-white'}>
                         {atpPct}%
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">O₂ Debt</span>
+                      <InfoTooltip term="epoc_o2_debt" className="text-slate-500">
+                        O₂ Debt
+                      </InfoTooltip>
                       <span className={acidosisPct > 35 ? 'text-amber-300' : 'text-slate-200'}>
                         {epocKj.toFixed(1)}kJ ({acidosisPct}%)
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Energy</span>
+                      <InfoTooltip term="mechanical_metabolic_watts" className="text-slate-500">
+                        Energy
+                      </InfoTooltip>
                       <span className="text-slate-200">{kcal.toFixed(2)} kcal</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Blood</span>
+                      <InfoTooltip term="consciousness_perfusion" className="text-slate-500">
+                        Blood
+                      </InfoTooltip>
                       <span className={bloodPct < 75 ? 'text-rose-300' : 'text-slate-200'}>
                         {bloodMl}mL ({bloodPct}%)
                       </span>
@@ -188,7 +201,9 @@ export function DebugDrawer({
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">Head G</span>
+                      <InfoTooltip term="head_g_force" className="text-slate-500">
+                        Head G
+                      </InfoTooltip>
                       <span className={peakG > 45 || cnsPct > 20 ? 'text-violet-300 font-semibold' : 'text-slate-300'}>
                         {peakG.toFixed(0)}G ({cnsPct}%)
                       </span>
@@ -380,8 +395,12 @@ export function DebugDrawer({
 
             <div className="flex flex-col gap-1">
               <div className="flex justify-between text-[11px]">
-                <label htmlFor="debug-latency" className="text-slate-300">
-                  Observation Latency
+                <label
+                  htmlFor="debug-latency"
+                  className="inline-flex items-center gap-1 text-slate-300"
+                >
+                  <span>Observation Latency</span>
+                  <InfoTooltip term="reaction_delay" />
                 </label>
                 <span className="font-mono tabular-nums text-amber-400">
                   {Math.round(state.observationLatencyMs)} ms

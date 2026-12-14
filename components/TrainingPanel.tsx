@@ -42,11 +42,18 @@ import { getArena } from '../src/sim/arenas';
 import { WEAPON_LIST } from '../src/sim/equipment';
 import { computeMorphologyMetrics } from '../src/sim/morphology';
 import type { RulesetId, WeaponPresetId } from '../src/sim/types';
+import {
+  conservativeRating,
+  ensureGlicko2,
+  formatGlicko2,
+  ratingConfidenceBadge,
+} from '../src/rl/glicko2';
 import type {
   CharacterProfile,
   RLEngineKind,
   StoredSessionRecord,
 } from '../src/storage/db';
+import { InfoTooltip } from './InfoTooltip';
 
 function formatEta(etaSeconds: number | null): string {
   if (etaSeconds === null || !Number.isFinite(etaSeconds) || etaSeconds <= 0) {
@@ -820,24 +827,49 @@ export function TrainingPanel({
         {/* SIMPLE DEFAULT VIEW: 2 Clear Live Metrics + Sparkline */}
         <div className="space-y-2 rounded border border-white/10 bg-[#191f29] p-2.5">
           <div className="grid grid-cols-2 gap-2">
-            <div className="rounded border border-white/8 bg-[#12161d] px-3 py-2">
-              <div className="text-[10px] font-medium text-slate-400">
-                Skill Rating (Elo)
-              </div>
-              <div
-                data-testid="rl-elo"
-                className="mt-0.5 font-mono text-lg font-bold tabular-nums text-amber-400"
-              >
-                {snapshot.championElo}
-              </div>
-            </div>
+            {(() => {
+              const champG = ensureGlicko2(
+                snapshot.championGlicko,
+                snapshot.championElo,
+              );
+              const conf = ratingConfidenceBadge(champG.rd);
+              const confCls =
+                conf === 'Verified'
+                  ? 'text-emerald-300'
+                  : conf === 'Establishing'
+                    ? 'text-sky-300'
+                    : 'text-slate-400';
+              return (
+                <div className="rounded border border-white/8 bg-[#12161d] px-3 py-2">
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-medium text-slate-400">
+                    <span className="inline-flex items-center gap-1">
+                      <span>Skill Rating</span>
+                      <InfoTooltip
+                        term="glicko2"
+                        detail={`Conservative Rank ${Math.round(conservativeRating(champG))} · Volatility σ=${champG.volatility.toFixed(3)} · ${champG.matchesPlayed} bouts`}
+                        testId="tooltip-rl-glicko"
+                      />
+                    </span>
+                    <span className={`text-[9px] font-semibold ${confCls}`}>
+                      {conf}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="rl-elo"
+                    className="mt-0.5 font-mono text-base font-bold tabular-nums text-amber-400 whitespace-nowrap"
+                  >
+                    {formatGlicko2(champG)}
+                  </div>
+                </div>
+              );
+            })()}
             <div className="rounded border border-white/8 bg-[#12161d] px-3 py-2">
               <div className="text-[10px] font-medium text-slate-400">
                 Win Rate
               </div>
               <div
                 data-testid="rl-win-rate"
-                className="mt-0.5 font-mono text-lg font-bold tabular-nums text-emerald-300"
+                className="mt-0.5 font-mono text-base font-bold tabular-nums text-emerald-300"
               >
                 {latest ? `${latest.winRate.toFixed(0)}%` : '—'}
               </div>
@@ -888,8 +920,12 @@ export function TrainingPanel({
             >
               {/* RL Engine Switcher */}
               <div className="space-y-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Learning Algorithm
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <span>Learning Algorithm</span>
+                  <InfoTooltip
+                    term={rlEngine === 'rl2' ? 'rl2_dppo' : 'legacy_es'}
+                    testId="tooltip-rl-engine"
+                  />
                 </span>
                 <div className="grid grid-cols-2 gap-1">
                   <button
@@ -1017,9 +1053,10 @@ export function TrainingPanel({
                       <div className="flex flex-col gap-1">
                         <label
                           htmlFor="select-meta-loops"
-                          className="text-[10px] text-slate-400"
+                          className="inline-flex items-center gap-1 text-[10px] text-slate-400"
                         >
-                          Meta-RL Loops (k)
+                          <span>Meta-RL Loops (k)</span>
+                          <InfoTooltip term="meta_rl_loops" />
                         </label>
                         <select
                           id="select-meta-loops"
@@ -1042,9 +1079,10 @@ export function TrainingPanel({
                       <div className="flex flex-col gap-1">
                         <label
                           htmlFor="select-kickstart-teacher"
-                          className="text-[10px] text-slate-400"
+                          className="inline-flex items-center gap-1 text-[10px] text-slate-400"
                         >
-                          Kickstart Teacher
+                          <span>Kickstart Teacher</span>
+                          <InfoTooltip term="kickstart_teacher" />
                         </label>
                         <select
                           id="select-kickstart-teacher"
@@ -1072,7 +1110,10 @@ export function TrainingPanel({
 
                     <div className="space-y-1.5 border-t border-white/8 pt-1.5">
                       <label className="flex items-center justify-between gap-2 text-[11px] text-slate-200 cursor-pointer select-none">
-                        <span>Prioritized State Init (PSI)</span>
+                        <span className="inline-flex items-center gap-1">
+                          <span>Prioritized State Init (PSI)</span>
+                          <InfoTooltip term="psi" testId="tooltip-psi" />
+                        </span>
                         <input
                           type="checkbox"
                           data-testid="toggle-psi"
@@ -1087,6 +1128,7 @@ export function TrainingPanel({
                         <span className="flex items-center gap-1">
                           <Lock className="h-3 w-3 text-sky-300" />
                           <span>Freeze Motor Decoder</span>
+                          <InfoTooltip term="freeze_motor_decoder" />
                         </span>
                         <input
                           type="checkbox"
@@ -1104,6 +1146,7 @@ export function TrainingPanel({
                         <span className="flex items-center gap-1">
                           <Dna className="h-3 w-3 text-emerald-300" />
                           <span>Co-Evolve Body Morphology</span>
+                          <InfoTooltip term="co_evolve_morphology" />
                         </span>
                         <input
                           type="checkbox"
@@ -1134,7 +1177,10 @@ export function TrainingPanel({
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-slate-200 cursor-pointer select-none">
-                        <span>Scripted Kickstart (BC)</span>
+                        <span className="inline-flex items-center gap-1">
+                          <span>Scripted Kickstart (BC)</span>
+                          <InfoTooltip term="scripted_kickstart" />
+                        </span>
                         <input
                           type="checkbox"
                           data-testid="toggle-scripted-kickstart"
@@ -1186,7 +1232,10 @@ export function TrainingPanel({
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 text-[11px] text-slate-200 cursor-pointer select-none">
-                        <span>Domain Randomize (Morphologies / Mindsets)</span>
+                        <span className="inline-flex items-center gap-1">
+                          <span>Domain Randomize</span>
+                          <InfoTooltip term="domain_randomize" />
+                        </span>
                         <input
                           type="checkbox"
                           data-testid="toggle-domain-randomize"
@@ -1213,7 +1262,10 @@ export function TrainingPanel({
                     <div className="grid grid-cols-2 gap-2 border-t border-white/8 pt-1.5">
                       <div className="flex flex-col gap-0.5">
                         <div className="flex justify-between text-[10px]">
-                          <span className="text-slate-400">PBT Pop</span>
+                          <span className="inline-flex items-center gap-1 text-slate-400">
+                            <span>PBT Pop</span>
+                            <InfoTooltip term="pbt_population" />
+                          </span>
                           <span className="font-mono tabular-nums text-amber-400">
                             {rl2Diagnostics.dppoConfig.pbtPopulation}
                           </span>
@@ -1320,7 +1372,10 @@ export function TrainingPanel({
                     </div>
                     <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[10px] tabular-nums">
                       <div>
-                        <div className="text-[9px] text-slate-400">KL Div</div>
+                        <div className="inline-flex items-center justify-center gap-0.5 text-[9px] text-slate-400">
+                          <span>KL Div</span>
+                          <InfoTooltip term="kl_divergence" />
+                        </div>
                         <div className="font-semibold text-sky-300">
                           {snapshot.generation > 0
                             ? rl2Diagnostics.approxKl.toFixed(4)
@@ -1328,7 +1383,10 @@ export function TrainingPanel({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[9px] text-slate-400">Entropy</div>
+                        <div className="inline-flex items-center justify-center gap-0.5 text-[9px] text-slate-400">
+                          <span>Entropy</span>
+                          <InfoTooltip term="policy_entropy" />
+                        </div>
                         <div className="font-semibold text-emerald-300">
                           {snapshot.generation > 0
                             ? rl2Diagnostics.entropy.toFixed(2)
@@ -1336,8 +1394,9 @@ export function TrainingPanel({
                         </div>
                       </div>
                       <div>
-                        <div className="text-[9px] text-slate-400">
-                          PLR Regret
+                        <div className="inline-flex items-center justify-center gap-0.5 text-[9px] text-slate-400">
+                          <span>PLR Regret</span>
+                          <InfoTooltip term="plr" />
                         </div>
                         <div className="font-semibold text-amber-300">
                           {rl2Diagnostics.autoCurriculum.plrStats.avgRegret > 0

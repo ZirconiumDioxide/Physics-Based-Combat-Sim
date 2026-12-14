@@ -21,13 +21,15 @@ import {
   type StoredSessionRecord,
 } from '../../storage/db';
 import type { HighlightReplayPacket } from '../highlights';
+import {
+  ensureGlicko2,
+  fromLegacyElo,
+  type Glicko2Match,
+  type Glicko2Rating,
+} from '../glicko2';
 import { createHeldOutBot } from '../policyController';
 import { SeededPRNG } from '../prng';
 import type { PerturbationStressResult, ProbeSuiteResult } from '../probeTask';
-import {
-  computeUpdatedElo,
-  type EloMatchOutcome,
-} from '../trainer/eloLadder';
 import {
   assembleTournamentPayoffMatrix,
   buildTournamentTasks,
@@ -61,6 +63,7 @@ import {
 } from './pbtManager';
 import { RL2PolicyController } from './policyController';
 import {
+  computeCosineLearningRate,
   computeDaggerBeta,
   concatTrajectories,
   getTrajectoryTransferables,
@@ -147,6 +150,7 @@ export interface RL2DiagnosticsSnapshot {
   activeAgentId: number;
   pbtPopulation: number;
   pbtElos: number[];
+  pbtGlickos: Glicko2Rating[];
   psiBuckets: PSIBucketStats[];
   lastExploit: PBTExploitEvent | null;
   morphHistory: MorphologyHistoryPoint[];
@@ -467,10 +471,12 @@ export class DPPOTrainer {
       isStressTesting: this.isStressTesting,
       isRunningTournament: this.isRunningTournament,
       generation: this.generation,
-      championElo: Math.round(best.elo),
+      championElo: Math.round(best.glicko.rating),
       bestElo: Math.round(best.bestElo),
-      blueChampionElo: Math.round(best.elo),
+      championGlicko: { ...best.glicko },
+      blueChampionElo: Math.round(best.glicko.rating),
       blueBestElo: Math.round(best.bestElo),
+      blueChampionGlicko: { ...best.glicko },
       paramCount: this.paramCount,
       activeStage: this.generation < 2 ? 'warm_start' : 'league_self_play',
       activeTerrainStage: this.getActiveTerrainStage(),
@@ -511,7 +517,8 @@ export class DPPOTrainer {
         earlyStopped: stats ? stats.earlyStopped : false,
         activeAgentId: this.lastActiveAgentId,
         pbtPopulation: this.pbt.populationSize,
-        pbtElos: this.pbt.agents.map((a) => Math.round(a.elo)),
+        pbtElos: this.pbt.agents.map((a) => Math.round(a.glicko.rating)),
+        pbtGlickos: this.pbt.agents.map((a) => ({ ...a.glicko })),
         psiBuckets: this.psi.getStats(),
         lastExploit: this.pbt.lastExploitEvent,
         morphHistory: [...this.morphHistory],
@@ -585,20 +592,20 @@ export class DPPOTrainer {
   }
 
   public buildBestPolicyJSON(label?: string): RL2PolicyJSON {
-    const best = this.pbt.getBestAgent();
-    const net = new RL2ActorCritic(DEFAULT_RL2_ARCH, 1, best.params);
+    const champ = this.pbt.getChampionParamsForExport();
+    const net = new RL2ActorCritic(DEFAULT_RL2_ARCH, 1, champ.params);
     net.freezeMotorDecoder = this.config.freezeMotorDecoder;
     const morph = this.config.coEvolveMorphology
-      ? cloneMorphology(best.morphology)
-      : cloneMorphology(this.config.simEnv.redMorphology ?? best.morphology);
+      ? cloneMorphology(champ.morphology)
+      : cloneMorphology(this.config.simEnv.redMorphology ?? champ.morphology);
     return net.toJSON(this.proprioRms, this.contextRms, {
-      label: label ?? `RL2 G${this.generation} (${best.label})`,
+      label: label ?? `RL2 G${this.generation} (${champ.label})`,
       generation: this.generation,
-      elo: Math.round(best.elo),
+      elo: Math.round(champ.elo),
       loadout: this.config.simEnv.redLoadout,
       rulesetId: this.config.simEnv.rulesetId,
       morphology: morph,
-      morphGenes: [...best.morphGenes],
+      morphGenes: [...this.pbt.getBestAgent().morphGenes],
     });
   }
 
@@ -907,10 +914,15 @@ export class DPPOTrainer {
         4,
         this.generation,
       );
+      const psiProb = directives
+        ? directives.psiProbability
+        : this.config.psiEnabled
+          ? 1.0
+          : 0;
       const scenarios: PSIScenarioId[] = Array.from({ length: 8 }, () =>
         this.psi.sample(
           () => this.rng.next(),
-          directives ? directives.psiEnabled : this.config.psiEnabled,
+          psiProb > 0 && this.rng.next() < psiProb,
         ),
       );
       const reqId = ++this.requestCounter;
@@ -1017,6 +1029,17 @@ export class DPPOTrainer {
       this.teacherId !== null &&
       this.teacherPolicyJson !== null &&
       !this.teacherSentToWorker;
+    const effectiveLr = directives
+      ? clamp(agent.hyperparams.learningRate * directives.lrScale, 4e-5, 1.5e-3)
+      : computeCosineLearningRate(
+          agent.hyperparams.learningRate,
+          this.generation,
+          this.config.targetIterations ?? 1000,
+          0.15,
+        );
+    const effectiveKlTarget = directives
+      ? clamp(agent.hyperparams.klTarget * directives.klTargetScale, 0.005, 0.035)
+      : agent.hyperparams.klTarget;
     const learnerReq: LearnerWorkerRequest = {
       type: 'ppo_update',
       requestId: ++this.requestCounter,
@@ -1025,10 +1048,10 @@ export class DPPOTrainer {
       trajectory: mergedTraj,
       rewardWeights: rw,
       hyperparams: {
-        learningRate: agent.hyperparams.learningRate,
+        learningRate: effectiveLr,
         entropyCoef: agent.hyperparams.entropyCoef,
         clipEps: agent.hyperparams.clipEps,
-        klTarget: agent.hyperparams.klTarget,
+        klTarget: effectiveKlTarget,
         epochs: 4,
         chunkLength: 16,
         minibatchChunks: 8,
@@ -1067,15 +1090,22 @@ export class DPPOTrainer {
 
     const epDenom = Math.max(1, totalEpisodes);
     if (oppOutcomesAll.length > 0) {
-      const eloMatches: EloMatchOutcome[] = oppOutcomesAll.map((oo) => {
+      const glickoMatches: Glicko2Match[] = oppOutcomesAll.map((oo) => {
         this.pbt.recordMatchOutcome(agent, oo.key, oo.score);
+        const oppGlicko: Glicko2Rating = {
+          rating: oo.opponentElo,
+          rd: 80,
+          volatility: 0.06,
+          matchesPlayed: 12,
+        };
+        const discreteScore: 0 | 0.5 | 1 =
+          oo.score >= 0.75 ? 1 : oo.score <= 0.25 ? 0 : 0.5;
         return {
-          opponentElo: oo.opponentElo,
-          actualScore: oo.score,
-          weight: 1.0 / Math.max(1, oppOutcomesAll.length / 2),
+          opponent: oppGlicko,
+          score: discreteScore,
         };
       });
-      agent.elo = computeUpdatedElo(agent.elo, eloMatches);
+      this.pbt.updateAgentGlicko(agent, glickoMatches);
     } else {
       const actualScore = clamp(
         (totalWins + 0.5 * totalDraws + 0.35 * totalDoubles) / epDenom,
@@ -1084,13 +1114,22 @@ export class DPPOTrainer {
       );
       const oppEloAvg =
         this.pbt.hof.length > 0
-          ? Math.max(1060, this.pbt.getBestAgent().elo - 15)
+          ? Math.max(1060, this.pbt.getBestAgent().glicko.rating - 15)
           : 1050;
-      agent.elo = computeUpdatedElo(agent.elo, [
-        { opponentElo: oppEloAvg, actualScore, weight: 1.0 },
+      const discreteScore: 0 | 0.5 | 1 =
+        actualScore >= 0.65 ? 1 : actualScore <= 0.35 ? 0 : 0.5;
+      this.pbt.updateAgentGlicko(agent, [
+        {
+          opponent: {
+            rating: oppEloAvg,
+            rd: 90,
+            volatility: 0.06,
+            matchesPlayed: 10,
+          },
+          score: discreteScore,
+        },
       ]);
     }
-    if (agent.elo > agent.bestElo) agent.bestElo = agent.elo;
 
     this.generation += 1;
     this.totalSimSteps += totalSimStepsIter;
@@ -1102,7 +1141,8 @@ export class DPPOTrainer {
       this.pbt.addHoFSnapshot({
         id: `rl2-hof-g${this.generation}`,
         generation: this.generation,
-        elo: Math.round(bestAgent.elo),
+        elo: Math.round(bestAgent.glicko.rating),
+        glicko: { ...bestAgent.glicko },
         policyJson: this.buildBestPolicyJSON(`RL2 HoF G${this.generation}`),
         createdAt: Date.now(),
       });
@@ -1149,7 +1189,8 @@ export class DPPOTrainer {
     const acRes = this.autoCurriculum.recordIteration(
       {
         iteration: this.generation,
-        elo: bestAgent.elo,
+        elo: bestAgent.glicko.rating,
+        glicko: { ...bestAgent.glicko },
         winRateVsScripted: winFrac,
         overallWinRate: winFrac,
         meanTDRegret: this.lastMeanTDRegret,
@@ -1160,6 +1201,27 @@ export class DPPOTrainer {
           `${this.config.characterName ?? 'Aegis Apprentice'} (${tier})`,
         ),
     );
+    this.pbt.recordPeakChampion(bestAgent, this.generation);
+    if (acRes.stabilizationTriggered && acRes.shouldRestorePeakWeights) {
+      const restored = this.pbt.restoreAgentFromPeakChampion(
+        agent,
+        acRes.criticWarmupIters,
+      );
+      if (restored) {
+        const cloneBuf = new Float32Array(agent.params);
+        void this.sendLearnerRequest(
+          {
+            type: 'clone_agent',
+            requestId: ++this.requestCounter,
+            sourceAgentId: agent.id,
+            targetAgentId: agent.id,
+            params: cloneBuf,
+            klCoef: agent.klCoef,
+          },
+          [cloneBuf.buffer as ArrayBuffer],
+        ).catch(() => {});
+      }
+    }
     if (acRes.autoForkTriggered && !this.pbt.stage1Forked && this.pbt.populationSize > 1) {
       const forkRes = this.pbt.forkAgentToPopulation(
         0,
@@ -1191,7 +1253,8 @@ export class DPPOTrainer {
     const meanFitness = meanRewardWeighted / epDenom;
     const metric: GenerationMetrics = {
       generation: this.generation,
-      elo: Math.round(bestAgent.elo),
+      elo: Math.round(bestAgent.glicko.rating),
+      rd: Math.round(bestAgent.glicko.rd),
       meanFitness,
       bestFitness: Number.isFinite(bestEpReward) ? bestEpReward : meanFitness,
       winRate: winFrac * 100,
@@ -1519,7 +1582,8 @@ export class DPPOTrainer {
       rulesetId: this.config.simEnv.rulesetId,
       arenaId: this.config.simEnv.arenaId,
       generation: this.generation,
-      elo: Math.round(best.elo),
+      elo: Math.round(best.glicko.rating),
+      glicko: { ...best.glicko },
       fullBodyUnlock: this.getEffectiveFullBodyUnlock(),
       paramCount: this.paramCount,
       weights: [],
@@ -1543,7 +1607,9 @@ export class DPPOTrainer {
     );
     const best = this.pbt.getBestAgent();
     best.params = network.cloneParams();
-    best.elo = fighter.elo;
+    best.glicko = ensureGlicko2(fighter.glicko, fighter.elo);
+    best.elo = Math.round(best.glicko.rating);
+    best.bestElo = Math.max(best.bestElo, best.elo);
     const morph = fighter.morphology ?? fighter.rl2Policy.metadata?.morphology;
     if (morph) {
       best.morphology = cloneMorphology(morph);
@@ -1578,6 +1644,11 @@ export class DPPOTrainer {
     );
     const best = this.pbt.getBestAgent();
     best.params = network.cloneParams();
+    if (parsed.metadata?.elo !== undefined) {
+      best.glicko = fromLegacyElo(parsed.metadata.elo);
+      best.elo = Math.round(best.glicko.rating);
+      best.bestElo = Math.max(best.bestElo, best.elo);
+    }
     if (parsed.metadata?.morphology) {
       best.morphology = cloneMorphology(parsed.metadata.morphology);
       best.morphGenes =

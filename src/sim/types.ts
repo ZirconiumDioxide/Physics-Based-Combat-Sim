@@ -80,7 +80,10 @@ export interface FighterSpawnSpec {
 
 export type BodyPartName =
   | 'pelvis'
-  | 'torso'
+  | 'abdomen'
+  | 'chest'
+  | 'clavicleL'
+  | 'clavicleR'
   | 'head'
   | 'upperArmL'
   | 'lowerArmL'
@@ -97,7 +100,10 @@ export type BodyPartName =
 
 export type JointName =
   | 'spine'
+  | 'thoracicSpine'
   | 'neck'
+  | 'clavicleL'
+  | 'clavicleR'
   | 'shoulderL'
   | 'elbowL'
   | 'wristL'
@@ -331,6 +337,7 @@ export interface Action {
   pelvisHeightOffset: number;
   torsoLeanPitch: number;
   torsoTwistYaw: number;
+  torsoLateralBend?: number;
   jointTargets: Partial<Record<JointName, JointTarget>>;
   wristPitch?: number;
   wristRoll?: number;

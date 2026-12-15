@@ -159,7 +159,7 @@ describe('Milestone 4.3-Core: Multi-Fighter Rooms, Friendly Fire, Trippable Debr
       name: 'AllySwinger',
       reset() {},
       decide(obs: Observation): Action {
-        const ally = (obs.coPlayers ?? []).find((c) => c.id === targetId);
+        const ally = obs.timestamp >= 0.24 ? (obs.coPlayers ?? []).find((c) => c.id === targetId) : undefined;
         const yaw = ally
           ? Math.atan2(
               ally.worldPelvisPos.x - obs.proprio.pelvisPos.x,
@@ -170,21 +170,21 @@ describe('Milestone 4.3-Core: Multi-Fighter Rooms, Friendly Fire, Trippable Debr
         const isWindup = cycleT < 0.22;
         const phase = isWindup ? 'windup' : 'active';
         return {
-          moveVelocityXZ: { x: Math.sin(yaw) * 1.4, y: 0, z: Math.cos(yaw) * 1.4 },
+          moveVelocityXZ: { x: Math.sin(yaw) * 0.55, y: 0, z: Math.cos(yaw) * 0.55 },
           facingYaw: yaw,
           pelvisHeightOffset: isWindup ? 0 : -0.05,
-          torsoLeanPitch: isWindup ? -0.06 : 0.22,
+          torsoLeanPitch: isWindup ? -0.06 : 0.24,
           torsoTwistYaw: isWindup ? -0.24 : 0.32,
           jointTargets: isWindup
             ? {
-                shoulderR: { eulerXYZ: { x: -1.72, y: 0.46, z: 0.36 }, stiffness: 220 },
-                elbowR: { eulerXYZ: { x: -1.25, y: 0, z: 0 }, stiffness: 155 },
-                wristR: { eulerXYZ: { x: 0.15, y: 0, z: 0.04 }, stiffness: 120 },
+                shoulderR: { eulerXYZ: { x: -1.95, y: 0.35, z: 0.2 }, stiffness: 220 },
+                elbowR: { eulerXYZ: { x: -1.05, y: 0, z: 0 }, stiffness: 155 },
+                wristR: { eulerXYZ: { x: 0.1, y: 0, z: 0.04 }, stiffness: 120 },
               }
             : {
-                shoulderR: { eulerXYZ: { x: -0.78, y: 0.58, z: 0.42 }, stiffness: 295, damping: 14 },
-                elbowR: { eulerXYZ: { x: -0.96, y: 0, z: 0 }, stiffness: 210, damping: 10 },
-                wristR: { eulerXYZ: { x: 0.55, y: 0, z: 0.04 }, stiffness: 160, damping: 8 },
+                shoulderR: { eulerXYZ: { x: -0.45, y: 0.42, z: 0.22 }, stiffness: 320, damping: 14 },
+                elbowR: { eulerXYZ: { x: -0.55, y: 0, z: 0 }, stiffness: 220, damping: 10 },
+                wristR: { eulerXYZ: { x: 0.55, y: 0, z: 0.04 }, stiffness: 170, damping: 8 },
               },
           isAttacking: true,
           attackPhase: phase,
@@ -261,7 +261,13 @@ describe('Milestone 4.3-Core: Multi-Fighter Rooms, Friendly Fire, Trippable Debr
     };
 
     const ffOn = await runFriendlyFireTrial(true);
-    const ffEvents = ffOn.events.filter((e) => e.type === 'FRIENDLY_FIRE');
+    const ffEvents = ffOn.events.filter(
+      (e) =>
+        e.type === 'FRIENDLY_FIRE' &&
+        e.attacker === 'blue' &&
+        e.defender === 'blue_2' &&
+        e.damage > 0,
+    );
     expect(ffEvents.length).toBeGreaterThanOrEqual(1);
     expect(ffEvents[0].attacker).toBe('blue');
     expect(ffEvents[0].defender).toBe('blue_2');

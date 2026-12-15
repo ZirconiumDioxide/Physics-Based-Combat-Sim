@@ -1,4 +1,5 @@
-// Articulated 15-part biomechanical humanoid rig with:
+// Articulated 18-part biomechanical humanoid rig (full shoulder girdle + split lumbar/thoracic spine) with:
+// - Galileo square-cube CSA muscle torque scaling (csaTorqueScale = radScale^2 * lenScale)
 // - Stiff 3-axis wrist PD control (tight pitch/roll + stiff zero-target ulnar/radial yaw)
 // - Inertia-scaled arm gains & analytical gravity compensation for crisp guard holds
 // - Contact-normal inward-torque arrest to eliminate blade-through-body clipping
@@ -75,7 +76,7 @@ import type {
   Vec3,
 } from './types';
 
-// Realistic ~75.4 kg, 1.78m adult human proportion & mass table
+// Realistic ~75.3 kg, 1.78m adult human proportion & mass table (18 articulated rigid bodies)
 // Coordinate convention at yaw = 0: +Z forward, +Y up, +X left, -X right
 export const HUMANOID_PARTS: BodyPartSpec[] = [
   {
@@ -88,12 +89,39 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     defaultArmor: 0,
   },
   {
-    name: 'torso',
-    mass: 22.0,
+    name: 'abdomen',
+    mass: 8.4,
     shape: 'box',
-    halfExtents: { x: 0.165, y: 0.21, z: 0.105 },
-    offsetFromPelvis: { x: 0, y: 0.31, z: 0 },
-    damageMultiplier: 1.15,
+    halfExtents: { x: 0.145, y: 0.105, z: 0.095 },
+    offsetFromPelvis: { x: 0, y: 0.2, z: 0 },
+    damageMultiplier: 1.12,
+    defaultArmor: 0,
+  },
+  {
+    name: 'chest',
+    mass: 10.0,
+    shape: 'box',
+    halfExtents: { x: 0.165, y: 0.125, z: 0.105 },
+    offsetFromPelvis: { x: 0, y: 0.43, z: 0 },
+    damageMultiplier: 1.18,
+    defaultArmor: 0,
+  },
+  {
+    name: 'clavicleL',
+    mass: 1.8,
+    shape: 'box',
+    halfExtents: { x: 0.08, y: 0.032, z: 0.036 },
+    offsetFromPelvis: { x: 0.13, y: 0.5275, z: 0.015 },
+    damageMultiplier: 0.85,
+    defaultArmor: 0,
+  },
+  {
+    name: 'clavicleR',
+    mass: 1.8,
+    shape: 'box',
+    halfExtents: { x: 0.08, y: 0.032, z: 0.036 },
+    offsetFromPelvis: { x: -0.13, y: 0.5275, z: 0.015 },
+    damageMultiplier: 0.85,
     defaultArmor: 0,
   },
   {
@@ -101,7 +129,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     mass: 4.8,
     shape: 'sphere',
     radius: 0.115,
-    offsetFromPelvis: { x: 0, y: 0.67, z: 0.01 },
+    offsetFromPelvis: { x: 0, y: 0.68, z: 0.01 },
     damageMultiplier: 1.6,
     defaultArmor: 0,
   },
@@ -112,7 +140,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     shape: 'capsule',
     halfHeight: 0.115,
     radius: 0.048,
-    offsetFromPelvis: { x: 0.23, y: 0.35, z: 0 },
+    offsetFromPelvis: { x: 0.21, y: 0.4, z: 0.01 },
     damageMultiplier: 0.72,
     defaultArmor: 0,
   },
@@ -122,7 +150,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     shape: 'capsule',
     halfHeight: 0.105,
     radius: 0.04,
-    offsetFromPelvis: { x: 0.23, y: 0.09, z: 0 },
+    offsetFromPelvis: { x: 0.21, y: 0.14, z: 0.01 },
     damageMultiplier: 0.68,
     defaultArmor: 0,
   },
@@ -131,7 +159,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     mass: 0.6,
     shape: 'sphere',
     radius: 0.046,
-    offsetFromPelvis: { x: 0.23, y: -0.08, z: 0 },
+    offsetFromPelvis: { x: 0.21, y: -0.03, z: 0.01 },
     damageMultiplier: 0.6,
     defaultArmor: 0,
   },
@@ -142,7 +170,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     shape: 'capsule',
     halfHeight: 0.115,
     radius: 0.048,
-    offsetFromPelvis: { x: -0.23, y: 0.35, z: 0 },
+    offsetFromPelvis: { x: -0.21, y: 0.4, z: 0.01 },
     damageMultiplier: 0.72,
     defaultArmor: 0,
   },
@@ -152,7 +180,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     shape: 'capsule',
     halfHeight: 0.105,
     radius: 0.04,
-    offsetFromPelvis: { x: -0.23, y: 0.09, z: 0 },
+    offsetFromPelvis: { x: -0.21, y: 0.14, z: 0.01 },
     damageMultiplier: 0.68,
     defaultArmor: 0,
   },
@@ -161,7 +189,7 @@ export const HUMANOID_PARTS: BodyPartSpec[] = [
     mass: 0.6,
     shape: 'sphere',
     radius: 0.046,
-    offsetFromPelvis: { x: -0.23, y: -0.08, z: 0 },
+    offsetFromPelvis: { x: -0.21, y: -0.03, z: 0.01 },
     damageMultiplier: 0.6,
     defaultArmor: 0,
   },
@@ -251,31 +279,53 @@ export const HUMANOID_JOINTS: JointSpec[] = [
   {
     name: 'spine',
     parent: 'pelvis',
-    child: 'torso',
+    child: 'abdomen',
     anchorParent: { x: 0, y: 0.095, z: 0 },
-    anchorChild: { x: 0, y: -0.215, z: 0 },
+    anchorChild: { x: 0, y: -0.105, z: 0 },
     kind: 'spherical',
     kp: 240,
     kd: 14,
     maxTorque: 240,
   },
   {
+    name: 'thoracicSpine',
+    parent: 'abdomen',
+    child: 'chest',
+    anchorParent: { x: 0, y: 0.105, z: 0 },
+    anchorChild: { x: 0, y: -0.125, z: 0 },
+    kind: 'spherical',
+    kp: 220,
+    kd: 13,
+    maxTorque: 210,
+  },
+  {
     name: 'neck',
-    parent: 'torso',
+    parent: 'chest',
     child: 'head',
-    anchorParent: { x: 0, y: 0.23, z: 0.01 },
-    anchorChild: { x: 0, y: -0.13, z: 0 },
+    anchorParent: { x: 0, y: 0.125, z: 0.01 },
+    anchorChild: { x: 0, y: -0.125, z: 0 },
     kind: 'spherical',
     kp: 85,
     kd: 9,
     maxTorque: 65,
   },
-  // Left Arm
+  // Left Shoulder Girdle & Arm
+  {
+    name: 'clavicleL',
+    parent: 'chest',
+    child: 'clavicleL',
+    anchorParent: { x: 0.05, y: 0.09, z: 0.02 },
+    anchorChild: { x: -0.08, y: -0.0075, z: 0.005 },
+    kind: 'spherical',
+    kp: 135,
+    kd: 10,
+    maxTorque: 105,
+  },
   {
     name: 'shoulderL',
-    parent: 'torso',
+    parent: 'clavicleL',
     child: 'upperArmL',
-    anchorParent: { x: 0.21, y: 0.175, z: 0 },
+    anchorParent: { x: 0.08, y: 0.0075, z: -0.005 },
     anchorChild: { x: 0, y: 0.135, z: 0 },
     kind: 'spherical',
     kp: 125,
@@ -306,12 +356,23 @@ export const HUMANOID_JOINTS: JointSpec[] = [
     kd: 4.5,
     maxTorque: 42,
   },
-  // Right Arm (dominant weapon arm: inertia-scaled & gravity-compensated for zero flail)
+  // Right Shoulder Girdle & Arm (dominant weapon arm: inertia-scaled & gravity-compensated)
+  {
+    name: 'clavicleR',
+    parent: 'chest',
+    child: 'clavicleR',
+    anchorParent: { x: -0.05, y: 0.09, z: 0.02 },
+    anchorChild: { x: 0.08, y: -0.0075, z: 0.005 },
+    kind: 'spherical',
+    kp: 145,
+    kd: 10.5,
+    maxTorque: 115,
+  },
   {
     name: 'shoulderR',
-    parent: 'torso',
+    parent: 'clavicleR',
     child: 'upperArmR',
-    anchorParent: { x: -0.21, y: 0.175, z: 0 },
+    anchorParent: { x: -0.08, y: 0.0075, z: -0.005 },
     anchorChild: { x: 0, y: 0.135, z: 0 },
     kind: 'spherical',
     kp: 185,
@@ -478,23 +539,41 @@ export function computeScaledHumanoidSpecs(
   const footLenScale = Math.pow(h, 0.65) * Math.pow(bulk, 0.18);
   const footHalfY = 0.036 * Math.pow(legY, 0.55) * Math.pow(bulk, 0.18);
 
+  // Split Lumbar + Thoracic Spine Anchors (exact zero-error neutral chain)
   const spineParentY = 0.095 * torsoY;
-  const spineChildY = -0.215 * torsoY;
-  const torsoOffsetY = spineParentY - spineChildY; // 0.31 * torsoY
+  const spineChildY = -0.105 * torsoY;
+  const abdomenOffsetY = spineParentY - spineChildY; // 0.200 * torsoY
 
-  const neckParentY = 0.23 * torsoY;
+  const thoracicParentY = 0.105 * torsoY;
+  const thoracicChildY = -0.125 * torsoY;
+  const chestOffsetY = abdomenOffsetY + thoracicParentY - thoracicChildY; // 0.430 * torsoY
+
+  const neckParentY = 0.125 * torsoY;
   const neckParentZ = 0.01 * radTorso;
-  const neckChildY = -0.13 * radHead;
-  const headOffsetY = torsoOffsetY + neckParentY - neckChildY;
+  const neckChildY = -0.125 * radHead;
+  const headOffsetY = chestOffsetY + neckParentY - neckChildY;
 
-  const shoulderAbsX = 0.21 * radTorso;
-  const armSpawnOffsetX = 0.23 * radTorso;
-  const shoulderInTorsoY = 0.175 * torsoY;
+  // Full Shoulder Girdle (Sternoclavicular joint on chest -> Clavicle -> Glenohumeral socket)
+  const scParentX = 0.05 * radTorso;
+  const scParentY = 0.09 * torsoY;
+  const scParentZ = 0.02 * radTorso;
+  const clavHalfX = 0.08 * radTorso;
+  const clavHalfRiseY = 0.0075 * torsoY;
+  const clavHalfShiftZ = -0.005 * radTorso;
+
+  const clavicleOffsetX = scParentX + clavHalfX; // 0.13 * radTorso
+  const clavicleOffsetY = chestOffsetY + scParentY + clavHalfRiseY; // 0.5275 * torsoY
+  const clavicleOffsetZ = scParentZ + clavHalfShiftZ; // 0.015 * radTorso
+
+  const neutralShoulderX = scParentX + 2 * clavHalfX; // 0.21 * radTorso
+  const neutralShoulderInChestY = scParentY + 2 * clavHalfRiseY; // 0.105 * torsoY
+  const neutralShoulderInChestZ = scParentZ + 2 * clavHalfShiftZ; // 0.01 * radTorso
+
   const upperArmHalfLen = 0.135 * armY;
   const lowerArmHalfLen = 0.125 * armY;
   const wristToHandY = 0.045 * radLimb;
 
-  const upperArmOffsetY = torsoOffsetY + shoulderInTorsoY - upperArmHalfLen;
+  const upperArmOffsetY = chestOffsetY + neutralShoulderInChestY - upperArmHalfLen;
   const lowerArmOffsetY = upperArmOffsetY - upperArmHalfLen - lowerArmHalfLen;
   const handOffsetY = lowerArmOffsetY - lowerArmHalfLen - wristToHandY;
 
@@ -513,10 +592,13 @@ export function computeScaledHumanoidSpecs(
   const totalLegSpan = -hipInPelvisY + (thighHalfTop + thighHalfBot) + 2 * shinHalf + 2 * footHalfY;
   const basePelvisY = totalLegSpan * (STANDING_PELVIS_HEIGHT / 0.952);
 
-  // Distribute mass biomorphically across torso/limbs, then normalize to baseMass * massRatio
+  // Distribute mass biomorphically across all 18 segments, then normalize to baseMass * massRatio
   const rawPartWeights: Record<BodyPartName, number> = {
-    pelvis: PART_SPECS_MAP.pelvis.mass * torsoY * bulk * bulk,
-    torso: PART_SPECS_MAP.torso.mass * torsoY * bulk * bulk,
+    pelvis: PART_SPECS_MAP.pelvis.mass * torsoY * radTorso * radTorso,
+    abdomen: PART_SPECS_MAP.abdomen.mass * torsoY * radTorso * radTorso,
+    chest: PART_SPECS_MAP.chest.mass * torsoY * radTorso * radTorso,
+    clavicleL: PART_SPECS_MAP.clavicleL.mass * radTorso * torsoY * radTorso,
+    clavicleR: PART_SPECS_MAP.clavicleR.mass * radTorso * torsoY * radTorso,
     head: PART_SPECS_MAP.head.mass * Math.pow(radHead, 3),
     upperArmL: PART_SPECS_MAP.upperArmL.mass * armY * radLimb * radLimb,
     lowerArmL: PART_SPECS_MAP.lowerArmL.mass * armY * radLimb * radLimb,
@@ -526,10 +608,10 @@ export function computeScaledHumanoidSpecs(
     handR: PART_SPECS_MAP.handR.mass * radLimb * radLimb * radLimb,
     thighL: PART_SPECS_MAP.thighL.mass * legY * radLimb * radLimb,
     shinL: PART_SPECS_MAP.shinL.mass * legY * radLimb * radLimb,
-    footL: PART_SPECS_MAP.footL.mass * footLenScale * radLimb * footHalfY / 0.036,
+    footL: (PART_SPECS_MAP.footL.mass * footLenScale * radLimb * footHalfY) / 0.036,
     thighR: PART_SPECS_MAP.thighR.mass * legY * radLimb * radLimb,
     shinR: PART_SPECS_MAP.shinR.mass * legY * radLimb * radLimb,
-    footR: PART_SPECS_MAP.footR.mass * footLenScale * radLimb * footHalfY / 0.036,
+    footR: (PART_SPECS_MAP.footR.mass * footLenScale * radLimb * footHalfY) / 0.036,
   };
   let rawSum = 0;
   let baseSum = 0;
@@ -554,16 +636,45 @@ export function computeScaledHumanoidSpecs(
         offsetFromPelvis: { x: 0, y: 0, z: 0 },
       };
     }
-    if (base.name === 'torso') {
+    if (base.name === 'abdomen') {
+      return {
+        ...base,
+        mass,
+        halfExtents: {
+          x: 0.145 * radTorso,
+          y: 0.105 * torsoY,
+          z: 0.095 * radTorso,
+        },
+        offsetFromPelvis: { x: 0, y: abdomenOffsetY, z: 0 },
+      };
+    }
+    if (base.name === 'chest') {
       return {
         ...base,
         mass,
         halfExtents: {
           x: 0.165 * radTorso,
-          y: 0.21 * torsoY,
+          y: 0.125 * torsoY,
           z: 0.105 * radTorso,
         },
-        offsetFromPelvis: { x: 0, y: torsoOffsetY, z: 0 },
+        offsetFromPelvis: { x: 0, y: chestOffsetY, z: 0 },
+      };
+    }
+    if (base.name === 'clavicleL' || base.name === 'clavicleR') {
+      const sign = base.name === 'clavicleL' ? 1 : -1;
+      return {
+        ...base,
+        mass,
+        halfExtents: {
+          x: clavHalfX,
+          y: 0.032 * torsoY,
+          z: 0.036 * radTorso,
+        },
+        offsetFromPelvis: {
+          x: sign * clavicleOffsetX,
+          y: clavicleOffsetY,
+          z: clavicleOffsetZ,
+        },
       };
     }
     if (base.name === 'head') {
@@ -581,7 +692,11 @@ export function computeScaledHumanoidSpecs(
         mass,
         halfHeight: 0.115 * armY,
         radius: 0.048 * radLimb,
-        offsetFromPelvis: { x: sign * armSpawnOffsetX, y: upperArmOffsetY, z: 0 },
+        offsetFromPelvis: {
+          x: sign * neutralShoulderX,
+          y: upperArmOffsetY,
+          z: neutralShoulderInChestZ,
+        },
       };
     }
     if (base.name === 'lowerArmL' || base.name === 'lowerArmR') {
@@ -591,7 +706,11 @@ export function computeScaledHumanoidSpecs(
         mass,
         halfHeight: 0.105 * armY,
         radius: 0.04 * radLimb,
-        offsetFromPelvis: { x: sign * armSpawnOffsetX, y: lowerArmOffsetY, z: 0 },
+        offsetFromPelvis: {
+          x: sign * neutralShoulderX,
+          y: lowerArmOffsetY,
+          z: neutralShoulderInChestZ,
+        },
       };
     }
     if (base.name === 'handL' || base.name === 'handR') {
@@ -600,7 +719,11 @@ export function computeScaledHumanoidSpecs(
         ...base,
         mass,
         radius: 0.046 * radLimb,
-        offsetFromPelvis: { x: sign * armSpawnOffsetX, y: handOffsetY, z: 0 },
+        offsetFromPelvis: {
+          x: sign * neutralShoulderX,
+          y: handOffsetY,
+          z: neutralShoulderInChestZ,
+        },
       };
     }
     if (base.name === 'thighL' || base.name === 'thighR') {
@@ -642,6 +765,8 @@ export function computeScaledHumanoidSpecs(
   ) as Record<BodyPartName, BodyPartSpec>;
 
   const partInertiaRatios = {} as Record<BodyPartName, number>;
+  const partLenScales = {} as Record<BodyPartName, number>;
+  const partRadScales = {} as Record<BodyPartName, number>;
   for (const p of partSpecList) {
     const base = PART_SPECS_MAP[p.name];
     const mScale = p.mass / Math.max(0.05, base.mass);
@@ -661,8 +786,10 @@ export function computeScaledHumanoidSpecs(
       p.name === 'footR';
     const lenScale = isArm ? armY : isLeg ? legY : p.name === 'head' ? radHead : torsoY;
     const radScale = isArm || isLeg ? radLimb : p.name === 'head' ? radHead : radTorso;
+    partLenScales[p.name] = lenScale;
+    partRadScales[p.name] = radScale;
     const iRatio = mScale * (0.65 * lenScale * lenScale + 0.35 * radScale * radScale);
-    partInertiaRatios[p.name] = clamp(iRatio, 0.42, 7.5);
+    partInertiaRatios[p.name] = clamp(iRatio, 0.35, 16.0);
   }
 
   const jointSpecList: JointSpec[] = HUMANOID_JOINTS.map((j) => {
@@ -671,12 +798,19 @@ export function computeScaledHumanoidSpecs(
     if (j.name === 'spine') {
       anchorParent = { x: 0, y: spineParentY, z: 0 };
       anchorChild = { x: 0, y: spineChildY, z: 0 };
+    } else if (j.name === 'thoracicSpine') {
+      anchorParent = { x: 0, y: thoracicParentY, z: 0 };
+      anchorChild = { x: 0, y: thoracicChildY, z: 0 };
     } else if (j.name === 'neck') {
       anchorParent = { x: 0, y: neckParentY, z: neckParentZ };
       anchorChild = { x: 0, y: neckChildY, z: 0 };
+    } else if (j.name === 'clavicleL' || j.name === 'clavicleR') {
+      const sign = j.name === 'clavicleL' ? 1 : -1;
+      anchorParent = { x: sign * scParentX, y: scParentY, z: scParentZ };
+      anchorChild = { x: -sign * clavHalfX, y: -clavHalfRiseY, z: -clavHalfShiftZ };
     } else if (j.name === 'shoulderL' || j.name === 'shoulderR') {
       const sign = j.name === 'shoulderL' ? 1 : -1;
-      anchorParent = { x: sign * shoulderAbsX, y: shoulderInTorsoY, z: 0 };
+      anchorParent = { x: sign * clavHalfX, y: clavHalfRiseY, z: clavHalfShiftZ };
       anchorChild = { x: 0, y: upperArmHalfLen, z: 0 };
     } else if (j.name === 'elbowL' || j.name === 'elbowR') {
       anchorParent = { x: 0, y: -upperArmHalfLen, z: 0 };
@@ -697,6 +831,12 @@ export function computeScaledHumanoidSpecs(
     }
 
     const inertiaRatio = partInertiaRatios[j.child];
+    // Ruling 1.2 (Galileo Square-Cube Law): Muscle force scales with CSA (radScale^2) and moment arm (lenScale),
+    // NEVER with inertiaRatio (M * L^2 ~ L^5)! Keep kp/kd stability-scaled so PD never oscillates.
+    const childRadScale = partRadScales[j.child];
+    const childLenScale = partLenScales[j.child];
+    const csaTorqueScale = childRadScale * childRadScale * childLenScale;
+
     return {
       ...j,
       anchorParent,
@@ -704,7 +844,7 @@ export function computeScaledHumanoidSpecs(
       inertiaRatio,
       kp: j.kp * inertiaRatio * m.jointStiffnessScale,
       kd: j.kd * inertiaRatio * Math.sqrt(m.jointStiffnessScale),
-      maxTorque: j.maxTorque * inertiaRatio * m.muscleStrengthScale,
+      maxTorque: j.maxTorque * csaTorqueScale * m.muscleStrengthScale,
     };
   });
 
@@ -715,7 +855,7 @@ export function computeScaledHumanoidSpecs(
   const torsoInertiaRatio = clamp(
     metrics.massRatio * (0.65 * torsoY * torsoY + 0.35 * radTorso * radTorso),
     0.45,
-    7.5,
+    14.0,
   );
 
   return {
@@ -733,8 +873,16 @@ export function computeScaledHumanoidSpecs(
     shinLen: 2 * shinHalf,
     upperArmLen: 2 * upperArmHalfLen,
     lowerArmHandLen: 2 * lowerArmHalfLen + wristToHandY,
-    leftShoulderInTorso: { x: shoulderAbsX, y: shoulderInTorsoY, z: 0 },
-    rightShoulderInTorso: { x: -shoulderAbsX, y: shoulderInTorsoY, z: 0 },
+    leftShoulderInTorso: {
+      x: neutralShoulderX,
+      y: neutralShoulderInChestY,
+      z: neutralShoulderInChestZ,
+    },
+    rightShoulderInTorso: {
+      x: -neutralShoulderX,
+      y: neutralShoulderInChestY,
+      z: neutralShoulderInChestZ,
+    },
     stanceLeadLeftLocal: { x: 0.135 * radTorso, y: 0, z: 0.19 * legY },
     stanceRearRightLocal: { x: -0.145 * radTorso, y: 0, z: -0.19 * legY },
     legScale: legY,
@@ -933,11 +1081,35 @@ function poseLegChainFK(
 }
 
 /**
- * Poses all 15 rigid bodies into a balanced neutral ready stance via exact joint-anchor FK:
- * - Slightly bent knees in asymmetric martial stance matching footwork targets
- * - Torso slightly leaned (+0.05 rad) with arms & weapon already raised clear of the floor
- * - Exact vertical shift so minFootY === spawnGroundPos.y + 0.01 m (zero frame-0 floor penetration)
- * - Records rig.spawnedPelvisY and initializes rig.spawnRampTimer = 0.15 s
+ * Helper: kinematic FK setter for a single parent->child joint with zero anchor constraint error.
+ */
+function poseChildBodyFK(
+  parentBody: RAPIER.RigidBody,
+  childBody: RAPIER.RigidBody,
+  jSpec: JointSpec,
+  qRel: Quat,
+): void {
+  const pPos = parentBody.translation();
+  const pRot: Quat = parentBody.rotation();
+  const jointWorld = addVec3(pPos, rotateVec3ByQuat(jSpec.anchorParent, pRot));
+  const qChild = quatMultiply(pRot, qRel);
+  const childPos = subVec3(jointWorld, rotateVec3ByQuat(jSpec.anchorChild, qChild));
+  const zero = { x: 0, y: 0, z: 0 };
+  childBody.setTranslation(childPos, true);
+  childBody.setRotation(qChild, true);
+  childBody.setLinvel(zero, true);
+  childBody.setAngvel(zero, true);
+  childBody.resetForces(true);
+  childBody.resetTorques(true);
+}
+
+/**
+ * Poses all 18 rigid bodies into a balanced neutral ready stance via exact joint-anchor FK (Ruling 1.7):
+ * - Bent knees (> 0.15 rad) in asymmetric martial stance matching footwork targets via poseLegChainFK
+ * - Split lumbar + thoracic spine slightly leaned (+0.06 rad total), neutral clavicles, level head
+ * - Arms & weapons already raised in ready guard clear of the floor via poseArmChainFK
+ * - Exact vertical shift across all 18 bodies so minFootY === spawnGroundPos.y + 0.005 m
+ * - Records rig.spawnedPelvisY and initializes rig.spawnRampTimer
  */
 export function poseNeutralReadyStanceFK(
   rig: HumanoidRig,
@@ -946,26 +1118,104 @@ export function poseNeutralReadyStanceFK(
 ): void {
   const sc = rig.scaledSpecs;
   const zero = { x: 0, y: 0, z: 0 };
+
+  // Start pelvis at athletic ready-stance crouch height so leg IK yields natural bent knees (~0.55 rad)
+  // and final ground-seated pelvis height matches neutralPelvisY (~0.895 m) with zero bounce!
+  const initialPelvisY = spawnGroundPos.y + sc.basePelvisY * (0.855 / STANDING_PELVIS_HEIGHT);
   const pelvisOrigin: Vec3 = {
     x: spawnGroundPos.x,
-    y: spawnGroundPos.y + sc.basePelvisY,
+    y: initialPelvisY,
     z: spawnGroundPos.z,
   };
-  const pelvisQuat = quatFromEulerYXZ(facingYaw, 0, 0);
+  const pelvisQuat = quatFromEulerYXZ(facingYaw, 0.02, 0);
 
-  for (const spec of rig.partSpecList) {
-    const body = rig.parts[spec.name];
-    const worldOffset = rotateVec3ByQuat(spec.offsetFromPelvis, pelvisQuat);
-    const pos = addVec3(pelvisOrigin, worldOffset);
-    body.setTranslation(pos, true);
-    body.setRotation(pelvisQuat, true);
-  }
+  // 1. Seat Pelvis root
+  rig.parts.pelvis.setTranslation(pelvisOrigin, true);
+  rig.parts.pelvis.setRotation(pelvisQuat, true);
+  rig.parts.pelvis.setLinvel(zero, true);
+  rig.parts.pelvis.setAngvel(zero, true);
+  rig.parts.pelvis.resetForces(true);
+  rig.parts.pelvis.resetTorques(true);
 
-  // Shift all 15 parts vertically so minFootY === spawnGroundPos.y + 0.002 m (zero frame-0 floor penetration)
+  // 2. Split Spine + Head + Shoulder Girdle FK (exact zero joint-anchor error)
+  poseChildBodyFK(
+    rig.parts.pelvis,
+    rig.parts.abdomen,
+    rig.jointSpecs.spine,
+    quatFromEulerXYZ(0.027, 0, 0),
+  );
+  poseChildBodyFK(
+    rig.parts.abdomen,
+    rig.parts.chest,
+    rig.jointSpecs.thoracicSpine,
+    quatFromEulerXYZ(0.033, 0, 0),
+  );
+  poseChildBodyFK(
+    rig.parts.chest,
+    rig.parts.head,
+    rig.jointSpecs.neck,
+    quatFromEulerXYZ(-0.04, 0, 0),
+  );
+  poseChildBodyFK(
+    rig.parts.chest,
+    rig.parts.clavicleL,
+    rig.jointSpecs.clavicleL,
+    quatFromEulerXYZ(0, 0, 0),
+  );
+  poseChildBodyFK(
+    rig.parts.chest,
+    rig.parts.clavicleR,
+    rig.jointSpecs.clavicleR,
+    quatFromEulerXYZ(0, 0, 0),
+  );
+
+  // 3. Asymmetric Martial Stance Bent-Knee Leg FK via analytical 2-bone IK
+  const initialFw = computeInitialFootworkState(spawnGroundPos, facingYaw, sc);
+  const pelvisInvQuat = quatConjugate(pelvisQuat);
+  const hipLWorld = addVec3(
+    pelvisOrigin,
+    rotateVec3ByQuat(rig.jointSpecs.hipL.anchorParent, pelvisQuat),
+  );
+  const hipRWorld = addVec3(
+    pelvisOrigin,
+    rotateVec3ByQuat(rig.jointSpecs.hipR.anchorParent, pelvisQuat),
+  );
+  const ikL = solveAnalyticalLegIK(
+    hipLWorld,
+    initialFw.stanceWorldPos,
+    pelvisInvQuat,
+    0.08,
+    sc.thighLen,
+    sc.shinLen,
+  );
+  const ikR = solveAnalyticalLegIK(
+    hipRWorld,
+    initialFw.swingStartPos,
+    pelvisInvQuat,
+    -0.66,
+    sc.thighLen,
+    sc.shinLen,
+  );
+  poseLegChainFK(rig, 'left', ikL);
+  poseLegChainFK(rig, 'right', ikR);
+
+  // 4. Raised Martial Ready-Guard Arms via poseArmChainFK (poised clear of floor on frame 0!)
+  const defaultGuard = createDefaultAction(facingYaw);
+  const shR = defaultGuard.jointTargets.shoulderR?.eulerXYZ ?? { x: -0.55, y: 0.15, z: -0.2 };
+  const elR = defaultGuard.jointTargets.elbowR?.eulerXYZ ?? { x: -1.15, y: 0, z: 0 };
+  const wrR = defaultGuard.jointTargets.wristR?.eulerXYZ ?? { x: 0.1, y: 0, z: 0 };
+  const shL = defaultGuard.jointTargets.shoulderL?.eulerXYZ ?? { x: -0.45, y: -0.2, z: 0.25 };
+  const elL = defaultGuard.jointTargets.elbowL?.eulerXYZ ?? { x: -1.25, y: 0, z: 0 };
+  const wrL = defaultGuard.jointTargets.wristL?.eulerXYZ ?? { x: 0, y: 0, z: 0 };
+
+  poseArmChainFK(rig, 'right', quatFromEulerXYZ(shR.x, shR.y, shR.z), elR.x, wrR);
+  poseArmChainFK(rig, 'left', quatFromEulerXYZ(shL.x, shL.y, shL.z), elL.x, wrL);
+
+  // 5. Shift ALL 18 parts vertically so exact minFootY === spawnGroundPos.y + 0.005 m
   const minFootL = computeFootMinWorldY(rig.parts.footL, rig.partSpecs.footL);
   const minFootR = computeFootMinWorldY(rig.parts.footR, rig.partSpecs.footR);
   const minFootY = Math.min(minFootL, minFootR);
-  const desiredMinFootY = spawnGroundPos.y + 0.002;
+  const desiredMinFootY = spawnGroundPos.y + 0.005;
   const dy = desiredMinFootY - minFootY;
 
   for (const spec of rig.partSpecList) {
@@ -978,9 +1228,17 @@ export function poseNeutralReadyStanceFK(
     body.resetTorques(true);
   }
 
-  rig.footwork = computeInitialFootworkState(spawnGroundPos, facingYaw, sc);
+  // Sync footwork anchor targets to exact seated foot XZ coordinates for zero frame-0 pin snap
+  const seatedL = rig.parts.footL.translation();
+  const seatedR = rig.parts.footR.translation();
+  rig.footwork = {
+    ...initialFw,
+    stanceWorldPos: { x: seatedL.x, y: spawnGroundPos.y + sc.footHalfY, z: seatedL.z },
+    swingStartPos: { x: seatedR.x, y: spawnGroundPos.y + sc.footHalfY, z: seatedR.z },
+    swingTargetPos: { x: seatedR.x, y: spawnGroundPos.y + sc.footHalfY, z: seatedR.z },
+  };
   rig.spawnedPelvisY = rig.parts.pelvis.translation().y - spawnGroundPos.y;
-  rig.spawnRampTimer = 0.6;
+  rig.spawnRampTimer = 0.65;
 }
 
 /**
@@ -1087,13 +1345,16 @@ export function spawnHumanoid(
       spec.name === 'handR' ||
       spec.name === 'handL' ||
       spec.name === 'head' ||
-      spec.name === 'torso'
+      spec.name === 'chest' ||
+      spec.name === 'abdomen'
     ) {
       bodyDesc.setCcdEnabled(true);
     }
 
     const body = world.createRigidBody(bodyDesc);
     if (
+      spec.name === 'clavicleL' ||
+      spec.name === 'clavicleR' ||
       spec.name === 'upperArmR' ||
       spec.name === 'lowerArmR' ||
       spec.name === 'handR' ||
@@ -1104,15 +1365,17 @@ export function spawnHumanoid(
       spec.name === 'footR'
     ) {
       // Inertia-scaled rotational floor guarantees identical explicit-dt servo stability
-      // from a ~48 kg Glass Prodigy all the way to a ~240 kg Ogre!
+      // from a ~56 kg Glass Prodigy all the way to a ~248 kg Ogre!
       const baseFloor =
         spec.name === 'upperArmR' || spec.name === 'upperArmL'
           ? 0.058
           : spec.name === 'lowerArmR' || spec.name === 'lowerArmL'
             ? 0.044
-            : spec.name === 'footL' || spec.name === 'footR'
-              ? 0.028
-              : 0.034;
+            : spec.name === 'clavicleL' || spec.name === 'clavicleR'
+              ? 0.038
+              : spec.name === 'footL' || spec.name === 'footR'
+                ? 0.028
+                : 0.034;
       const iFloor = baseFloor * scaledSpecs.partInertiaRatios[spec.name];
       body.setAdditionalMassProperties(
         0.04 * scaledSpecs.massRatio,
@@ -1295,8 +1558,8 @@ export function computeHumanoidGroundStatus(
   const rightFootGrounded = footRPos.y - groundR < footGroundTol && footRPos.y - groundR > -0.1;
   const groundedFeet = (leftFootGrounded ? 1 : 0) + (rightFootGrounded ? 1 : 0);
 
-  const torsoRot = rig.parts.torso.rotation();
-  const torsoUp = rotateVec3ByQuat({ x: 0, y: 1, z: 0 }, torsoRot);
+  const chestRot = rig.parts.chest.rotation();
+  const torsoUp = rotateVec3ByQuat({ x: 0, y: 1, z: 0 }, chestRot);
 
   return {
     groundedFeet,
@@ -1417,7 +1680,29 @@ export function solveAnalyticalLeftArmIK(
 }
 
 /**
- * Kinematic forward-kinematics setter for either arm chain at spawn/reset (zero joint anchor violation).
+ * Computes smooth sternoclavicular protraction & elevation for `clavicleL` when reaching
+ * across the chest toward a two-handed off-hand weapon grip target.
+ * Coordinate signs on left clavicle (+X): negative Y rotation protracts lateral tip toward +Z;
+ * positive Z rotation elevates lateral tip toward +Y.
+ */
+function computeClavicleLProtractionEuler(
+  chestPos: Vec3,
+  chestRot: Quat,
+  targetHandWorld: Vec3,
+  sc: ScaledHumanoidSpecs,
+): Vec3 {
+  const chestInv = quatConjugate(chestRot);
+  const pChest = rotateVec3ByQuat(subVec3(targetHandWorld, chestPos), chestInv);
+  const delta = subVec3(pChest, sc.leftShoulderInTorso);
+  const reachForward = Math.max(0, delta.z) + Math.max(0, -delta.x) * 0.65;
+  const protract = clamp((reachForward - 0.1) * 0.78, 0, 0.36);
+  const elevate = clamp(delta.y * 0.55, -0.06, 0.3);
+  return { x: 0, y: -protract, z: elevate };
+}
+
+/**
+ * Kinematic forward-kinematics setter for either arm chain at spawn/reset (zero joint anchor violation),
+ * parented cleanly to `clavicleL` / `clavicleR` in the 18-part shoulder girdle rig.
  */
 export function poseArmChainFK(
   rig: HumanoidRig,
@@ -1426,9 +1711,9 @@ export function poseArmChainFK(
   elbowFlexX: number,
   wristEuler: Vec3 = { x: 0, y: 0, z: 0 },
 ): void {
-  const torso = rig.parts.torso;
-  const torsoPos = torso.translation();
-  const torsoRot: Quat = torso.rotation();
+  const clavicle = side === 'left' ? rig.parts.clavicleL : rig.parts.clavicleR;
+  const clavPos = clavicle.translation();
+  const clavRot: Quat = clavicle.rotation();
   const shoulderJoint = side === 'left' ? rig.jointSpecs.shoulderL : rig.jointSpecs.shoulderR;
   const elbowJoint = side === 'left' ? rig.jointSpecs.elbowL : rig.jointSpecs.elbowR;
   const wristJoint = side === 'left' ? rig.jointSpecs.wristL : rig.jointSpecs.wristR;
@@ -1437,8 +1722,8 @@ export function poseArmChainFK(
   const handBody = side === 'left' ? rig.parts.handL : rig.parts.handR;
   const zero = { x: 0, y: 0, z: 0 };
 
-  const shoulderWorld = addVec3(torsoPos, rotateVec3ByQuat(shoulderJoint.anchorParent, torsoRot));
-  const qUpper = quatMultiply(torsoRot, qShoulderRel);
+  const shoulderWorld = addVec3(clavPos, rotateVec3ByQuat(shoulderJoint.anchorParent, clavRot));
+  const qUpper = quatMultiply(clavRot, qShoulderRel);
   const upperPos = subVec3(shoulderWorld, rotateVec3ByQuat(shoulderJoint.anchorChild, qUpper));
 
   const elbowWorld = addVec3(upperPos, rotateVec3ByQuat(elbowJoint.anchorParent, qUpper));
@@ -1467,23 +1752,39 @@ export function poseArmChainFK(
 }
 
 /**
- * Immediately seats `leftArm` (`upperArmL`, `lowerArmL`, `handL`) onto a world-space off-hand
- * weapon grip point at spawn / `reset()` using exact morphology-scaled 2-bone analytical IK + FK.
+ * Immediately seats `clavicleL` + `leftArm` (`upperArmL`, `lowerArmL`, `handL`) onto a world-space off-hand
+ * weapon grip point at spawn / `reset()` by protracting `clavicleL` first, then solving exact 2-bone IK
+ * from the protracted `shoulderL` anchor on `clavicleL`.
  */
 export function seatLeftArmOnTargetWorld(
   rig: HumanoidRig,
   targetHandWorld: Vec3,
 ): void {
-  const torsoPos = rig.parts.torso.translation();
-  const torsoRot: Quat = rig.parts.torso.rotation();
+  const chestPos = rig.parts.chest.translation();
+  const chestRot: Quat = rig.parts.chest.rotation();
+  const clavEuler = computeClavicleLProtractionEuler(
+    chestPos,
+    chestRot,
+    targetHandWorld,
+    rig.scaledSpecs,
+  );
+  poseChildBodyFK(
+    rig.parts.chest,
+    rig.parts.clavicleL,
+    rig.jointSpecs.clavicleL,
+    quatFromEulerXYZ(clavEuler.x, clavEuler.y, clavEuler.z),
+  );
+
+  const clavPos = rig.parts.clavicleL.translation();
+  const clavRot: Quat = rig.parts.clavicleL.rotation();
   const shoulderLWorld = addVec3(
-    torsoPos,
-    rotateVec3ByQuat(rig.scaledSpecs.leftShoulderInTorso, torsoRot),
+    clavPos,
+    rotateVec3ByQuat(rig.jointSpecs.shoulderL.anchorParent, clavRot),
   );
   const ik = solveAnalyticalLeftArmIK(
     shoulderLWorld,
     targetHandWorld,
-    torsoRot,
+    clavRot,
     rig.scaledSpecs.upperArmLen,
     rig.scaledSpecs.lowerArmHandLen,
   );
@@ -1561,7 +1862,8 @@ export function applyHumanoidPDControl(
   }
 
   const pelvis = rig.parts.pelvis;
-  const torso = rig.parts.torso;
+  const abdomen = rig.parts.abdomen;
+  const chest = rig.parts.chest;
   const pPos = pelvis.translation();
   const pVel = pelvis.linvel();
   const pRot: Quat = pelvis.rotation();
@@ -1822,24 +2124,46 @@ export function applyHumanoidPDControl(
       true,
     );
 
-    const tRot: Quat = torso.rotation();
-    const tAngVel = torso.angvel();
-    const targetTorsoQuat = quatFromEulerYXZ(
+    const latBend = effectiveAction.torsoLateralBend ?? 0;
+    const cRot: Quat = chest.rotation();
+    const cAngVel = chest.angvel();
+    const targetChestQuat = quatFromEulerYXZ(
       rig.facingYaw + effectiveAction.torsoTwistYaw,
       effectiveAction.torsoLeanPitch,
-      0,
+      latBend,
     );
-    const torsoErr = quatDeltaRotationVector(tRot, targetTorsoQuat);
-    const torsoTorque = clampMagVec3(
+    const chestErr = quatDeltaRotationVector(cRot, targetChestQuat);
+    const chestTorque = clampMagVec3(
       {
-        x: (torsoErr.x * 310 * morphStiff - tAngVel.x * 20 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
-        y: (torsoErr.y * 290 * morphStiff - tAngVel.y * 18 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
-        z: (torsoErr.z * 310 * morphStiff - tAngVel.z * 20 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+        x: (chestErr.x * 235 * morphStiff - cAngVel.x * 16 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+        y: (chestErr.y * 220 * morphStiff - cAngVel.y * 14 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+        z: (chestErr.z * 235 * morphStiff - cAngVel.z * 16 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
       },
-      320 * tIRatio * Math.max(0.5, stiffnessScale) * Math.max(0.75, strengthScale),
+      240 * tIRatio * Math.max(0.5, stiffnessScale) * Math.max(0.75, strengthScale),
     );
-    torso.applyTorqueImpulse(
-      { x: torsoTorque.x * dt, y: torsoTorque.y * dt, z: torsoTorque.z * dt },
+    chest.applyTorqueImpulse(
+      { x: chestTorque.x * dt, y: chestTorque.y * dt, z: chestTorque.z * dt },
+      true,
+    );
+
+    const abRot: Quat = abdomen.rotation();
+    const abAngVel = abdomen.angvel();
+    const targetAbdomenQuat = quatFromEulerYXZ(
+      rig.facingYaw + effectiveAction.torsoTwistYaw * 0.45,
+      effectiveAction.torsoLeanPitch * 0.45,
+      latBend * 0.45,
+    );
+    const abErr = quatDeltaRotationVector(abRot, targetAbdomenQuat);
+    const abTorque = clampMagVec3(
+      {
+        x: (abErr.x * 130 * morphStiff - abAngVel.x * 9 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+        y: (abErr.y * 120 * morphStiff - abAngVel.y * 8 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+        z: (abErr.z * 130 * morphStiff - abAngVel.z * 9 * Math.sqrt(morphStiff)) * tIRatio * balanceFactor,
+      },
+      140 * tIRatio * Math.max(0.5, stiffnessScale) * Math.max(0.75, strengthScale),
+    );
+    abdomen.applyTorqueImpulse(
+      { x: abTorque.x * dt, y: abTorque.y * dt, z: abTorque.z * dt },
       true,
     );
 
@@ -1850,7 +2174,7 @@ export function applyHumanoidPDControl(
         ? -0.02 * sc.legScale * Math.sin(Math.PI * clamp(fw.swingProgress, 0, 1))
         : 0;
       const limpDrop = stanceLegPush < 0.85 ? -0.055 * (1 - stanceLegPush) * sc.legScale : 0;
-      const neutralPelvisY = sc.basePelvisY * (0.895 / STANDING_PELVIS_HEIGHT);
+      const neutralPelvisY = rig.spawnedPelvisY;
       const targetPelvisY =
         groundY +
         neutralPelvisY +
@@ -1859,16 +2183,16 @@ export function applyHumanoidPDControl(
         limpDrop;
       const heightErr = targetPelvisY - pPos.y;
       const spawnYWorld = groundY + rig.spawnedPelvisY;
-      const inPrimarySettle = rig.spawnRampTimer > 0.25;
+      const inPrimarySettle = rig.spawnRampTimer > 0.45;
       const isHeavy = sc.massRatio > 1.8;
       const effectiveHeightErr =
-        isHeavy && rig.spawnRampTimer > 0.35 ? Math.min(0, heightErr) : heightErr;
+        isHeavy && rig.spawnRampTimer > 0.55 ? Math.min(0, heightErr) : heightErr;
       const risingAboveSpawn = isHeavy
         ? rig.spawnRampTimer > 0 && pVel.y > 0.005 && pPos.y > spawnYWorld - 0.004
         : (inPrimarySettle && pVel.y > 0.005 && pPos.y > spawnYWorld - 0.015) ||
-          (rig.spawnRampTimer > 0 && pVel.y > 0.005 && pPos.y > spawnYWorld + 0.006);
-      const antiPopScale = risingAboveSpawn ? (isHeavy ? 0.0 : 0.15) : 1.0;
-      const extraUpDamp = risingAboveSpawn ? pVel.y * (isHeavy ? 3200 : 1195) * sc.massRatio : 0;
+          (rig.spawnRampTimer > 0 && pVel.y > 0.005 && pPos.y > spawnYWorld + 0.002);
+      const antiPopScale = risingAboveSpawn ? (isHeavy ? 0.0 : 0.08) : 1.0;
+      const extraUpDamp = risingAboveSpawn ? pVel.y * (isHeavy ? 3200 : 1450) * sc.massRatio : 0;
       const gravityComp = rig.totalMass * 9.81 * 0.98 * antiPopScale;
       const minVertForce =
         risingAboveSpawn && isHeavy ? -3200 * sc.massRatio : -750 * sc.massRatio;
@@ -1909,17 +2233,25 @@ export function applyHumanoidPDControl(
 
       pelvis.applyImpulse(
         {
-          x: horizForce.x * 0.75 * dt,
-          y: vertForce * 0.72 * dt,
-          z: horizForce.z * 0.75 * dt,
+          x: horizForce.x * 0.72 * dt,
+          y: vertForce * 0.68 * dt,
+          z: horizForce.z * 0.72 * dt,
         },
         true,
       );
-      torso.applyImpulse(
+      abdomen.applyImpulse(
         {
-          x: horizForce.x * 0.25 * dt,
-          y: vertForce * 0.28 * dt,
-          z: horizForce.z * 0.25 * dt,
+          x: horizForce.x * 0.13 * dt,
+          y: vertForce * 0.14 * dt,
+          z: horizForce.z * 0.13 * dt,
+        },
+        true,
+      );
+      chest.applyImpulse(
+        {
+          x: horizForce.x * 0.15 * dt,
+          y: vertForce * 0.18 * dt,
+          z: horizForce.z * 0.15 * dt,
         },
         true,
       );
@@ -1984,9 +2316,40 @@ export function applyHumanoidPDControl(
   const ikL = solveAnalyticalLegIK(hipLWorld, targetFootL, pelvisInvQuat, 0.08, sc.thighLen, sc.shinLen);
   const ikR = solveAnalyticalLegIK(hipRWorld, targetFootR, pelvisInvQuat, -0.66, sc.thighLen, sc.shinLen);
 
+  const latBendCmd = effectiveAction.torsoLateralBend ?? 0;
+  const offhandGripActive = Boolean(options?.offhandGripActive);
+  const offhandTargetWorld = options?.offhandTargetWorld;
+
+  // Compute smooth sternoclavicular protraction for clavicleL when gripping a 2H weapon
+  const clavicleLTargetEuler: Vec3 =
+    offhandGripActive && offhandTargetWorld && alive && !rig.isKnockedDown
+      ? computeClavicleLProtractionEuler(
+          chest.translation(),
+          chest.rotation(),
+          offhandTargetWorld,
+          sc,
+        )
+      : { x: 0, y: 0, z: 0 };
+
+  // Split torso pitch/yaw/lateral-bend cleanly across lumbar 'spine' (45%) and 'thoracicSpine' (55%)
   const legDefaults: Partial<Record<JointName, Vec3>> = {
-    spine: { x: effectiveAction.torsoLeanPitch * 0.5, y: effectiveAction.torsoTwistYaw * 0.5, z: 0 },
-    neck: { x: -effectiveAction.torsoLeanPitch * 0.35, y: -effectiveAction.torsoTwistYaw * 0.4, z: 0 },
+    spine: {
+      x: effectiveAction.torsoLeanPitch * 0.45,
+      y: effectiveAction.torsoTwistYaw * 0.45,
+      z: latBendCmd * 0.45,
+    },
+    thoracicSpine: {
+      x: effectiveAction.torsoLeanPitch * 0.55,
+      y: effectiveAction.torsoTwistYaw * 0.55,
+      z: latBendCmd * 0.55,
+    },
+    neck: {
+      x: -effectiveAction.torsoLeanPitch * 0.35,
+      y: -effectiveAction.torsoTwistYaw * 0.4,
+      z: -latBendCmd * 0.3,
+    },
+    clavicleL: clavicleLTargetEuler,
+    clavicleR: { x: 0, y: 0, z: 0 },
     hipL: ikL.hip,
     kneeL: ikL.knee,
     ankleL: ikL.ankle,
@@ -1996,8 +2359,6 @@ export function applyHumanoidPDControl(
   };
 
   // 4. Momentum-Conserving Analytical Gravity Compensation on Weapon Arm (Scaled Part Masses!)
-  const offhandGripActive = Boolean(options?.offhandGripActive);
-  const offhandTargetWorld = options?.offhandTargetWorld;
   const heldMass = Math.max(0, options?.heldWeaponMass ?? 0);
   const heldInertia = Math.max(0, options?.heldWeaponInertia ?? 0);
   const heldComInHand = options?.heldWeaponComInHand ?? { x: 0, y: 0, z: 0 };
@@ -2049,19 +2410,22 @@ export function applyHumanoidPDControl(
       totalReactionY += jyHandL + jyLowerL + jyUpperL;
     }
 
-    torso.applyImpulse({ x: 0, y: -totalReactionY, z: 0 }, true);
+    chest.applyImpulse({ x: 0, y: -totalReactionY, z: 0 }, true);
   }
 
-  // Analytical 2-bone left-arm IK when gripping a two-handed weapon (Morphology-Scaled)
+  // Analytical 2-bone left-arm IK solved directly from the protracted shoulderL anchor on clavicleL!
+  const clavLBody = rig.parts.clavicleL;
+  const clavLPos = clavLBody.translation();
+  const clavLRot: Quat = clavLBody.rotation();
   const leftArmIK =
     offhandGripActive && offhandTargetWorld && alive && !rig.isKnockedDown
       ? solveAnalyticalLeftArmIK(
           addVec3(
-            torso.translation(),
-            rotateVec3ByQuat(sc.leftShoulderInTorso, torso.rotation()),
+            clavLPos,
+            rotateVec3ByQuat(rig.jointSpecs.shoulderL.anchorParent, clavLRot),
           ),
           offhandTargetWorld,
-          torso.rotation(),
+          clavLRot,
           sc.upperArmLen,
           sc.lowerArmHandLen,
         )
@@ -2209,6 +2573,12 @@ export function applyHumanoidPDControl(
     } else if (jSpec.name === 'elbowR' || jSpec.name === 'elbowL') {
       kpCap = 165 * capScale;
       kdCap = 4.0 * capScale;
+    } else if (jSpec.name === 'clavicleL' || jSpec.name === 'clavicleR') {
+      kpCap = 185 * capScale;
+      kdCap = 4.8 * capScale;
+    } else if (jSpec.name === 'thoracicSpine') {
+      kpCap = 360 * capScale;
+      kdCap = 12 * capScale;
     }
 
     const useDefaultIKGain = isIKShoulderL || isIKElbowL;
@@ -2230,14 +2600,19 @@ export function applyHumanoidPDControl(
     const activeCapacity = clamp(aCap * weak1HScale, 0.03, 1.18);
     const gainWeakScale = Math.min(1.0, activeCapacity);
 
-    const jointSpawnRamp = 1.0;
+    // Smooth initial motor ramp over the first 0.15s after spawn/reset (Ruling 1.7)
+    const spawnRampAlpha =
+      rig.spawnRampTimer > 0.5
+        ? clamp(1 - (rig.spawnRampTimer - 0.5) / 0.15, 0, 1)
+        : 1.0;
+    const spawnMotorAuthority = 0.72 + 0.28 * spawnRampAlpha;
 
     const baseKp =
       (useDefaultIKGain ? jSpec.kp : customKpScaled) *
       stiffnessScale *
       kpGripMult *
       gainWeakScale *
-      jointSpawnRamp;
+      spawnMotorAuthority;
     const localKp = Math.min(kpCap, baseKp * armKpScale);
     const localKd = Math.min(
       kdCap,
@@ -2357,7 +2732,7 @@ export function applyHumanoidPDControl(
       bioMod.burstTorqueScale *
       fV *
       fL *
-      jointSpawnRamp;
+      spawnMotorAuthority;
     const activeTorque = clampMagVec3(torque, maxT);
     let totalTorque = activeTorque;
 
@@ -2385,8 +2760,10 @@ export function applyHumanoidPDControl(
         jSpec.name === 'kneeR' ||
         jSpec.name === 'ankleL' ||
         jSpec.name === 'ankleR';
-      const isSpineJoint = jSpec.name === 'spine';
+      const isSpineJoint = jSpec.name === 'spine' || jSpec.name === 'thoracicSpine';
       const isArmJoint =
+        jSpec.name === 'clavicleL' ||
+        jSpec.name === 'clavicleR' ||
         jSpec.name === 'shoulderL' ||
         jSpec.name === 'shoulderR' ||
         jSpec.name === 'elbowL' ||
@@ -2485,11 +2862,39 @@ export function applyHumanoidPDControl(
       }
     } else if (jSpec.name === 'spine') {
       const spScale = Math.max(0.65, jInertia);
-      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.75, 0.95, 240 * spScale, 400 * spScale, 5.0 * spScale);
-      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -1.05, 1.05, 200 * spScale, 340 * spScale, 4.4 * spScale);
-      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -0.65, 0.65, 240 * spScale, 400 * spScale, 5.0 * spScale);
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.5, 0.65, 240 * spScale, 400 * spScale, 5.0 * spScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -0.55, 0.55, 200 * spScale, 340 * spScale, 4.4 * spScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -0.45, 0.45, 240 * spScale, 400 * spScale, 5.0 * spScale);
       if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
         const ligCap = Math.max(220, jSpec.maxTorque * 1.8) * spScale;
+        const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+    } else if (jSpec.name === 'thoracicSpine') {
+      // Passive thoracic spine ligament bounds: pitch [-0.45, 0.55], yaw [-0.65, 0.65], lateralRoll [-0.45, 0.45]
+      const thScale = Math.max(0.65, jInertia);
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.45, 0.55, 360 * thScale, 580 * thScale, 7.5 * thScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, -0.65, 0.65, 260 * thScale, 440 * thScale, 5.5 * thScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, -0.45, 0.45, 360 * thScale, 580 * thScale, 7.5 * thScale);
+      if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
+        const ligCap = Math.max(280, jSpec.maxTorque * 2.2) * thScale;
+        const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
+        totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
+      }
+    } else if (jSpec.name === 'clavicleL' || jSpec.name === 'clavicleR') {
+      // Tight sternoclavicular passive ligament barriers:
+      // protraction [-0.22, +0.40], elevation [-0.10, +0.42], twist [-0.08, +0.08]
+      const clScale = Math.max(0.55, jInertia);
+      const isLeft = jSpec.name === 'clavicleL';
+      const yMin = isLeft ? -0.4 : -0.22;
+      const yMax = isLeft ? 0.22 : 0.4;
+      const zMin = isLeft ? -0.1 : -0.42;
+      const zMax = isLeft ? 0.42 : 0.1;
+      const txL = applyPassiveAxisBarrier(curLocalRot.x, localRelVel.x, -0.08, 0.08, 220 * clScale, 380 * clScale, 3.0 * clScale);
+      const tyL = applyPassiveAxisBarrier(curLocalRot.y, localRelVel.y, yMin, yMax, 220 * clScale, 380 * clScale, 3.0 * clScale);
+      const tzL = applyPassiveAxisBarrier(curLocalRot.z, localRelVel.z, zMin, zMax, 220 * clScale, 380 * clScale, 3.0 * clScale);
+      if (Math.abs(txL) + Math.abs(tyL) + Math.abs(tzL) > 1e-4) {
+        const ligCap = Math.max(140, jSpec.maxTorque * 2.0) * clScale;
         const ligLocal = clampMagVec3({ x: txL, y: tyL, z: tzL }, ligCap);
         totalTorque = addVec3(totalTorque, rotateVec3ByQuat(ligLocal, qParent));
       }

@@ -371,7 +371,7 @@ export function buildLimbGroup(
   const group = new THREE.Group();
   const fighterId: FighterId = snap.fighterId ?? 'blue';
   const bundle = palette.getFighterMaterials(fighterId, snap.team);
-  const region = bodyPartToRegion(snap.partName ?? 'torso');
+  const region = bodyPartToRegion(snap.partName ?? 'chest');
   const teamMat = bundle.cloth[region];
   const darkMat = bundle.dark[region];
   const trimMat = bundle.trim;
@@ -413,59 +413,125 @@ export function buildLimbGroup(
       break;
     }
 
-    case 'torso': {
-      // Composite gambeson cuirass + leather baldric + team tabard + optional plate breastplate
+    case 'chest': {
+      // Upper thoracic cuirass + gorget collar + diagonal leather baldric + team tabard + optional plate breastplate
       const core = new THREE.Mesh(
-        new THREE.BoxGeometry(0.32, 0.41, 0.2),
+        new THREE.BoxGeometry(0.32, 0.24, 0.2),
         teamMat,
       );
       group.add(core);
 
       const collar = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11, 0.145, 0.06, 14),
+        new THREE.CylinderGeometry(0.105, 0.14, 0.055, 14),
         darkMat,
       );
-      collar.position.set(0, 0.21, 0);
+      collar.position.set(0, 0.135, 0);
       group.add(collar);
 
       const strap = new THREE.Mesh(
-        new THREE.BoxGeometry(0.335, 0.055, 0.215),
+        new THREE.BoxGeometry(0.33, 0.048, 0.214),
         palette.leather,
       );
-      strap.rotation.z = 0.55;
+      strap.rotation.z = 0.48;
       group.add(strap);
 
       const trimBand = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.39, 0.212),
+        new THREE.BoxGeometry(0.105, 0.23, 0.212),
         trimMat,
       );
       group.add(trimBand);
 
       if (hasPlate) {
         const breastplate = new THREE.Mesh(
-          new THREE.BoxGeometry(0.355, 0.36, 0.24),
+          new THREE.BoxGeometry(0.35, 0.235, 0.235),
           armorMat,
         );
-        breastplate.position.set(0, 0.02, 0.005);
+        breastplate.position.set(0, 0.005, 0.006);
         group.add(breastplate);
-
-        const pauldronL = new THREE.Mesh(
-          new THREE.SphereGeometry(0.095, 12, 10),
-          armorMat,
-        );
-        pauldronL.position.set(0.19, 0.16, 0);
-        group.add(pauldronL);
-
-        const pauldronR = pauldronL.clone();
-        pauldronR.position.x = -0.19;
-        group.add(pauldronR);
       }
 
       if (snap.halfExtents) {
         group.scale.set(
           snap.halfExtents.x / 0.165,
-          snap.halfExtents.y / 0.21,
+          snap.halfExtents.y / 0.125,
           snap.halfExtents.z / 0.105,
+        );
+      }
+      break;
+    }
+
+    case 'abdomen': {
+      // Articulated lumbar/abdominal gambeson segment + waist cinch + optional plate fauld
+      const core = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.205, 0.185),
+        teamMat,
+      );
+      group.add(core);
+
+      const trimBand = new THREE.Mesh(
+        new THREE.BoxGeometry(0.095, 0.198, 0.195),
+        trimMat,
+      );
+      group.add(trimBand);
+
+      const cinch = new THREE.Mesh(
+        new THREE.BoxGeometry(0.295, 0.045, 0.198),
+        palette.leather,
+      );
+      cinch.position.set(0, -0.04, 0);
+      group.add(cinch);
+
+      if (hasPlate) {
+        const fauld = new THREE.Mesh(
+          new THREE.BoxGeometry(0.305, 0.19, 0.21),
+          armorMat,
+        );
+        fauld.position.set(0, 0, 0.004);
+        group.add(fauld);
+      }
+
+      if (snap.halfExtents) {
+        group.scale.set(
+          snap.halfExtents.x / 0.145,
+          snap.halfExtents.y / 0.105,
+          snap.halfExtents.z / 0.095,
+        );
+      }
+      break;
+    }
+
+    case 'clavicleL':
+    case 'clavicleR': {
+      // Articulated clavicle / shoulder-girdle yoke that protracts & elevates with shoulder kinematics
+      const sideSign = snap.partName === 'clavicleL' ? 1 : -1;
+      const yoke = new THREE.Mesh(
+        new THREE.BoxGeometry(0.155, 0.062, 0.07),
+        darkMat,
+      );
+      group.add(yoke);
+
+      const shoulderMantle = new THREE.Mesh(
+        new THREE.BoxGeometry(0.125, 0.068, 0.082),
+        palette.leather,
+      );
+      shoulderMantle.position.set(sideSign * 0.02, 0.006, 0);
+      group.add(shoulderMantle);
+
+      if (hasPlate) {
+        const pauldron = new THREE.Mesh(
+          new THREE.SphereGeometry(0.072, 12, 10),
+          armorMat,
+        );
+        pauldron.scale.set(1.1, 0.78, 0.95);
+        pauldron.position.set(sideSign * 0.055, 0.008, 0);
+        group.add(pauldron);
+      }
+
+      if (snap.halfExtents) {
+        group.scale.set(
+          snap.halfExtents.x / 0.08,
+          snap.halfExtents.y / 0.032,
+          snap.halfExtents.z / 0.036,
         );
       }
       break;

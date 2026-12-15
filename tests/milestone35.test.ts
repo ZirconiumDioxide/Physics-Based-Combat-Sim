@@ -349,7 +349,7 @@ describe('Milestone 3.5 Audit & Physics Polish Verification', () => {
     expect(maceSpec.armorPenetration).toBeGreaterThanOrEqual(0.8);
 
     const armoredRuleset = getRuleset('hema_harnischfechten');
-    const plateArmorRating = armoredRuleset.armorMap.torso ?? 0.9;
+    const plateArmorRating = armoredRuleset.armorMap.chest ?? 0.9;
 
     // 1. Compare edge-aligned sword cut vs heavy flanged mace strike against 90% torso plate
     const swordVsPlate = evaluateCombatHit({
@@ -359,7 +359,7 @@ describe('Milestone 3.5 Audit & Physics Polish Verification', () => {
       contactNormal: { x: 0, y: 0, z: -1 },
       contactImpulse: 12.5,
       isBladed: true,
-      bodyPart: 'torso',
+      bodyPart: 'chest',
       partDamageMultiplier: 1.0,
       armorRating: plateArmorRating,
       ruleset: armoredRuleset,
@@ -374,7 +374,7 @@ describe('Milestone 3.5 Audit & Physics Polish Verification', () => {
       isBladed: false,
       isMaceHead: true,
       armorPenetration: maceSpec.armorPenetration,
-      bodyPart: 'torso',
+      bodyPart: 'chest',
       partDamageMultiplier: 1.0,
       armorRating: plateArmorRating,
       ruleset: armoredRuleset,

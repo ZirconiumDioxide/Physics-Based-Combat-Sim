@@ -131,7 +131,7 @@ describe('Milestone 3.6 Physics Fidelity & Grounded Locomotion Verification', ()
 
       // Compute expected world blade axis from current torso orientation + target arm joint chain + gripQuat
       const computeTargetBladeAxis = () => {
-        const qTorso = fRig.parts.torso.rotation();
+        const qTorso = fRig.parts.clavicleR.rotation();
         const qSh = quatMultiply(
           qTorso,
           quatFromEulerXYZ(targetShoulder.x, targetShoulder.y, targetShoulder.z),
@@ -275,7 +275,7 @@ describe('Milestone 3.6 Physics Fidelity & Grounded Locomotion Verification', ()
       // while aligned at Blue's torso vertical band & lateral band
       const wTrans = getWeaponWorldTransform(redWeapon);
       if (wTrans) {
-        const torsoPos = blueRig.parts.torso.translation();
+        const torsoPos = blueRig.parts.chest.translation();
         const midPos = addVec3(
           wTrans.position,
           rotateVec3ByQuat({ x: 0, y: bladeMidY, z: 0 }, wTrans.rotation),
@@ -694,8 +694,8 @@ describe('Milestone 3.6 Physics Fidelity & Grounded Locomotion Verification', ()
     const checkBucklerFacing = (side: 'red' | 'blue') => {
       const opp: 'red' | 'blue' = side === 'red' ? 'blue' : 'red';
       const wRig = world.getWeaponRig(side);
-      const selfTorso = world.getFighterRig(side).parts.torso.translation();
-      const oppTorso = world.getFighterRig(opp).parts.torso.translation();
+      const selfTorso = world.getFighterRig(side).parts.chest.translation();
+      const oppTorso = world.getFighterRig(opp).parts.chest.translation();
       const normal = getBucklerWorldNormal(wRig);
       expect(normal).not.toBeNull();
       const dirToOpp = normalizeVec3({

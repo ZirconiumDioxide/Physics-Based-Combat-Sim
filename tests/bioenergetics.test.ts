@@ -178,7 +178,7 @@ describe('Bioenergetics & Real 3-Pillar Physiology', () => {
 
     // Inflict severe arterial torso + head lacerations
     world.applyDirectTrauma('red', {
-      bodyPart: 'torso',
+      bodyPart: 'chest',
       hitType: 'THRUST',
       damage: 46,
       impulse: 12,

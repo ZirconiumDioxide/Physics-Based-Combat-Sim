@@ -668,6 +668,8 @@ export class CombatWorld {
     this.world.forEachRigidBody((body) => body.setEnabled(false));
     this.world.step();
     this.world.forEachRigidBody((body) => body.setEnabled(true));
+    // Re-evaluate collider mass properties synchronously at dt=0 after re-enabling bodies
+    this.world.step();
     this.world.timestep = savedTimestep;
     this.eventQueue.clear();
   }
@@ -1405,7 +1407,7 @@ export class CombatWorld {
       type: 'ESCALATION',
       attacker: attackerId,
       defender: defenderId,
-      bodyPart: 'torso',
+      bodyPart: 'chest',
       position: { ...pos },
       normal: { x: 0, y: 1, z: 0 },
       forceVector: { x: 0, y: 0, z: 0 },
@@ -1438,8 +1440,12 @@ export class CombatWorld {
   public applyExternalTorsoShove(fighterId: FighterId, impulse: Vec3): void {
     const rig = this.fighters[fighterId];
     if (!rig || isPhysiologicallyIncapacitated(rig.physiology)) return;
-    rig.parts.torso.applyImpulse(
-      { x: impulse.x * 0.65, y: impulse.y * 0.65, z: impulse.z * 0.65 },
+    rig.parts.chest.applyImpulse(
+      { x: impulse.x * 0.4, y: impulse.y * 0.4, z: impulse.z * 0.4 },
+      true,
+    );
+    rig.parts.abdomen.applyImpulse(
+      { x: impulse.x * 0.25, y: impulse.y * 0.25, z: impulse.z * 0.25 },
       true,
     );
     rig.parts.pelvis.applyImpulse(
@@ -1558,6 +1564,19 @@ export class CombatWorld {
 
     this.seatInitialArmPoseForPreset(this.fighters.red, redPreset, redTwoHanded);
     this.seatInitialArmPoseForPreset(this.fighters.blue, bluePreset, blueTwoHanded);
+
+    // When scenario placement sets unarmed fighters chest-to-chest (< 0.65m), tuck arms alongside
+    // the ribs so raised ready-stance gloves do not spawn embedded inside the opponent's chest.
+    if (Math.hypot(bX - rX, bZ - rZ) < 0.65) {
+      if (redPreset === 'unarmed') {
+        poseArmChainFK(this.fighters.red, 'right', quatFromEulerXYZ(0.22, 0, -0.26), -0.35, { x: 0, y: 0, z: 0 });
+        poseArmChainFK(this.fighters.red, 'left', quatFromEulerXYZ(0.22, 0, 0.26), -0.35, { x: 0, y: 0, z: 0 });
+      }
+      if (bluePreset === 'unarmed') {
+        poseArmChainFK(this.fighters.blue, 'right', quatFromEulerXYZ(0.22, 0, -0.26), -0.35, { x: 0, y: 0, z: 0 });
+        poseArmChainFK(this.fighters.blue, 'left', quatFromEulerXYZ(0.22, 0, 0.26), -0.35, { x: 0, y: 0, z: 0 });
+      }
+    }
 
     resetEquipmentInPlace(
       this.rapier,
@@ -1743,14 +1762,14 @@ export class CombatWorld {
         isAttacking: this.lastActions[id]?.isAttacking ?? false,
       });
       if (physStep.criticalBleedTriggered || physStep.collapsedNow) {
-        const torsoPos = rig.parts.torso.translation();
+        const torsoPos = rig.parts.chest.translation();
         const bleedEv: CombatEvent = {
           id: ++this.eventCounter,
           time: this.simTime,
           type: physStep.collapsedNow ? 'HEMORRHAGIC_COLLAPSE' : 'CRITICAL_BLEED',
           attacker: nearestEnemyId,
           defender: id,
-          bodyPart: 'torso',
+          bodyPart: 'chest',
           position: { x: torsoPos.x, y: torsoPos.y, z: torsoPos.z },
           normal: { x: 0, y: 1, z: 0 },
           forceVector: { x: 0, y: 0, z: 0 },
@@ -1824,7 +1843,7 @@ export class CombatWorld {
                 type: 'YIELD',
                 attacker: id,
                 defender: id,
-                bodyPart: 'torso',
+                bodyPart: 'chest',
                 position: { x: pPos.x, y: pPos.y + 0.5, z: pPos.z },
                 normal: { x: 0, y: 1, z: 0 },
                 forceVector: { x: 0, y: 0, z: 0 },
@@ -2165,18 +2184,26 @@ export class CombatWorld {
     const inertiaScale = rig.scaledSpecs.torsoInertiaRatio;
     const speedFactor = Math.min(1.65, effectiveSpeedXZ / 2.0);
     const torqueMag = 12.5 * inertiaScale * speedFactor;
-    rig.parts.torso.applyTorqueImpulse(
-      { x: dirZ * torqueMag * 0.65, y: 0, z: -dirX * torqueMag * 0.65 },
+    rig.parts.chest.applyTorqueImpulse(
+      { x: dirZ * torqueMag * 0.42, y: 0, z: -dirX * torqueMag * 0.42 },
+      true,
+    );
+    rig.parts.abdomen.applyTorqueImpulse(
+      { x: dirZ * torqueMag * 0.23, y: 0, z: -dirX * torqueMag * 0.23 },
       true,
     );
     rig.parts.pelvis.applyTorqueImpulse(
       { x: dirZ * torqueMag * 0.35, y: 0, z: -dirX * torqueMag * 0.35 },
       true,
     );
-    // Forward-downward stumble momentum nudge on torso + light kick on debris stone
+    // Forward-downward stumble momentum nudge on chest/abdomen + light kick on debris stone
     const massScale = rig.scaledSpecs.massRatio;
-    rig.parts.torso.applyImpulse(
-      { x: dirX * 3.4 * massScale, y: -1.1 * massScale, z: dirZ * 3.4 * massScale },
+    rig.parts.chest.applyImpulse(
+      { x: dirX * 2.1 * massScale, y: -0.7 * massScale, z: dirZ * 2.1 * massScale },
+      true,
+    );
+    rig.parts.abdomen.applyImpulse(
+      { x: dirX * 1.3 * massScale, y: -0.4 * massScale, z: dirZ * 1.3 * massScale },
       true,
     );
     hazardBody.applyImpulse(
@@ -2414,7 +2441,7 @@ export class CombatWorld {
       defenderRig.staggerStiffnessFloor = Math.min(defenderRig.staggerStiffnessFloor, 0.48);
 
       const lPos = limbBody.translation();
-      const propPart: BodyPartName = limbMeta.bodyPart ?? 'torso';
+      const propPart: BodyPartName = limbMeta.bodyPart ?? 'chest';
       const propImpulse = Math.max(impulse, impactSpeed * 2.5);
       const propOutcome = evaluateHitPhysiologicalTrauma(defenderRig.physiology, {
         bodyPart: propPart,
@@ -2784,7 +2811,7 @@ export class CombatWorld {
       return null;
     }
 
-    const bodyPart = limbMeta.bodyPart ?? 'torso';
+    const bodyPart = limbMeta.bodyPart ?? 'chest';
     const partSpec = PART_SPECS_MAP[bodyPart];
     const armorRating = defenderRig.config.armorProfile[bodyPart] ?? partSpec.defaultArmor;
 

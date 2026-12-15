@@ -64,7 +64,10 @@ export const MIN_BLUNT_SPEED = 2.4; // m/s
 
 const UPPER_BODY_PARTS: ReadonlySet<BodyPartName> = new Set([
   'head',
-  'torso',
+  'chest',
+  'abdomen',
+  'clavicleL',
+  'clavicleR',
   'upperArmL',
   'upperArmR',
 ]);

@@ -109,7 +109,7 @@ function getFootLowestWorldY(world: CombatWorld, fighterId: 'red' | 'blue'): num
 }
 
 function getTorsoUpY(world: CombatWorld, fighterId: 'red' | 'blue'): number {
-  const rot = world.getFighterRig(fighterId).parts.torso.rotation();
+  const rot = world.getFighterRig(fighterId).parts.chest.rotation();
   return rotateVec3ByQuat({ x: 0, y: 1, z: 0 }, rot).y;
 }
 

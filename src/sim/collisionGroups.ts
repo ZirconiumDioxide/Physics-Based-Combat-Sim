@@ -83,6 +83,8 @@ export function resolveFighterSlot(fighterIdOrSlot: FighterId | number): number 
 }
 
 const ARM_PARTS: ReadonlySet<BodyPartName> = new Set<BodyPartName>([
+  'clavicleL',
+  'clavicleR',
   'upperArmL',
   'lowerArmL',
   'handL',

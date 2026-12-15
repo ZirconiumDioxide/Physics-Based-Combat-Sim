@@ -19,9 +19,10 @@ import {
 } from '../src/sim/bioEconomics';
 import { WEAPON_LIST } from '../src/sim/equipment';
 import {
+  clampMorphology,
   cloneMorphology,
   computeMorphologyMetrics,
-  MORPHOLOGY_BOUNDS,
+  getMorphologyBounds,
   MORPHOLOGY_PRESET_LIST,
   MORPHOLOGY_PRESETS,
   type MorphologyPresetId,
@@ -144,15 +145,31 @@ export function ControlDock({
   const activeMorph =
     morphEditSide === 'red' ? state.redMorphology : state.blueMorphology;
   const activeMorphMetrics = morphEditSide === 'red' ? redMetrics : blueMetrics;
+  const activeMorphBounds = getMorphologyBounds(
+    Boolean(activeMorph.superhumanOverride),
+  );
   const updateActiveMorphField = (
-    key: keyof Omit<MorphologyProfile, 'presetId'>,
+    key: keyof Omit<MorphologyProfile, 'presetId' | 'superhumanOverride'>,
     val: number,
   ) => {
-    const next: MorphologyProfile = {
+    const next: MorphologyProfile = clampMorphology({
       ...activeMorph,
       presetId: undefined,
       [key]: val,
-    };
+    });
+    if (morphEditSide === 'red') {
+      onChangeRedMorphology(next);
+    } else {
+      onChangeBlueMorphology(next);
+    }
+  };
+  const toggleActiveMorphSuperhuman = () => {
+    const nextOverride = !activeMorph.superhumanOverride;
+    const next: MorphologyProfile = clampMorphology({
+      ...activeMorph,
+      presetId: undefined,
+      superhumanOverride: nextOverride,
+    });
     if (morphEditSide === 'red') {
       onChangeRedMorphology(next);
     } else {
@@ -596,6 +613,26 @@ export function ControlDock({
                       </div>
                     </div>
 
+                    <label className="flex items-center justify-between gap-2 rounded border border-white/8 bg-[#171c25] px-2.5 py-1.5 text-[11px] text-slate-200 cursor-pointer">
+                      <span>
+                        <span className="font-semibold text-amber-300">
+                          Superhuman / Non-Human Override
+                        </span>{' '}
+                        <span className="text-[10px] text-slate-400">
+                          ({activeMorph.superhumanOverride
+                            ? 'Unlocked: 40–320 ms reflexes, giant/superhuman bounds'
+                            : 'Grounded human physiology: 160–320 ms visual reflex'})
+                        </span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        data-testid="toggle-superhuman-override"
+                        checked={Boolean(activeMorph.superhumanOverride)}
+                        onChange={toggleActiveMorphSuperhuman}
+                        className="h-3.5 w-3.5 shrink-0 accent-amber-400 cursor-pointer"
+                      />
+                    </label>
+
                     <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 lg:grid-cols-4">
                       <div className="flex flex-col gap-0.5">
                         <div className="flex justify-between text-[10px]">
@@ -608,8 +645,8 @@ export function ControlDock({
                           id="morph-height"
                           data-testid="slider-morph-height"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.heightScale.min}
-                          max={MORPHOLOGY_BOUNDS.heightScale.max}
+                          min={activeMorphBounds.heightScale.min}
+                          max={activeMorphBounds.heightScale.max}
                           step={0.02}
                           value={activeMorph.heightScale}
                           onChange={(e) => updateActiveMorphField('heightScale', parseFloat(e.target.value))}
@@ -628,8 +665,8 @@ export function ControlDock({
                           id="morph-arms"
                           data-testid="slider-morph-arms"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.armLengthScale.min}
-                          max={MORPHOLOGY_BOUNDS.armLengthScale.max}
+                          min={activeMorphBounds.armLengthScale.min}
+                          max={activeMorphBounds.armLengthScale.max}
                           step={0.02}
                           value={activeMorph.armLengthScale}
                           onChange={(e) => updateActiveMorphField('armLengthScale', parseFloat(e.target.value))}
@@ -647,8 +684,8 @@ export function ControlDock({
                         <input
                           id="morph-legs"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.legLengthScale.min}
-                          max={MORPHOLOGY_BOUNDS.legLengthScale.max}
+                          min={activeMorphBounds.legLengthScale.min}
+                          max={activeMorphBounds.legLengthScale.max}
                           step={0.02}
                           value={activeMorph.legLengthScale}
                           onChange={(e) => updateActiveMorphField('legLengthScale', parseFloat(e.target.value))}
@@ -667,8 +704,8 @@ export function ControlDock({
                           id="morph-bulk"
                           data-testid="slider-morph-bulk"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.torsoBulk.min}
-                          max={MORPHOLOGY_BOUNDS.torsoBulk.max}
+                          min={activeMorphBounds.torsoBulk.min}
+                          max={activeMorphBounds.torsoBulk.max}
                           step={0.02}
                           value={activeMorph.torsoBulk}
                           onChange={(e) => updateActiveMorphField('torsoBulk', parseFloat(e.target.value))}
@@ -686,8 +723,8 @@ export function ControlDock({
                         <input
                           id="morph-strength"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.muscleStrengthScale.min}
-                          max={MORPHOLOGY_BOUNDS.muscleStrengthScale.max}
+                          min={activeMorphBounds.muscleStrengthScale.min}
+                          max={activeMorphBounds.muscleStrengthScale.max}
                           step={0.05}
                           value={activeMorph.muscleStrengthScale}
                           onChange={(e) => updateActiveMorphField('muscleStrengthScale', parseFloat(e.target.value))}
@@ -705,8 +742,8 @@ export function ControlDock({
                         <input
                           id="morph-stiffness"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.jointStiffnessScale.min}
-                          max={MORPHOLOGY_BOUNDS.jointStiffnessScale.max}
+                          min={activeMorphBounds.jointStiffnessScale.min}
+                          max={activeMorphBounds.jointStiffnessScale.max}
                           step={0.05}
                           value={activeMorph.jointStiffnessScale}
                           onChange={(e) => updateActiveMorphField('jointStiffnessScale', parseFloat(e.target.value))}
@@ -724,8 +761,8 @@ export function ControlDock({
                         <input
                           id="morph-fragility"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.boneFragility.min}
-                          max={MORPHOLOGY_BOUNDS.boneFragility.max}
+                          min={activeMorphBounds.boneFragility.min}
+                          max={activeMorphBounds.boneFragility.max}
                           step={0.05}
                           value={activeMorph.boneFragility}
                           onChange={(e) => updateActiveMorphField('boneFragility', parseFloat(e.target.value))}
@@ -744,8 +781,8 @@ export function ControlDock({
                           id="morph-delay"
                           data-testid="slider-morph-delay"
                           type="range"
-                          min={MORPHOLOGY_BOUNDS.reactionDelayMs.min}
-                          max={MORPHOLOGY_BOUNDS.reactionDelayMs.max}
+                          min={activeMorphBounds.reactionDelayMs.min}
+                          max={activeMorphBounds.reactionDelayMs.max}
                           step={5}
                           value={activeMorph.reactionDelayMs}
                           onChange={(e) => updateActiveMorphField('reactionDelayMs', parseFloat(e.target.value))}

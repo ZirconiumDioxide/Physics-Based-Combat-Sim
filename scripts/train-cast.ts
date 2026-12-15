@@ -22,7 +22,7 @@ import type { ArenaId, RulesetId, WeaponPresetId } from '../src/sim/types';
 import type { CharacterProfile, SkillTier } from '../src/storage/db';
 import type { PrebuiltBrainManifest } from '../src/storage/prebuiltBrains';
 import { SeededPRNG } from '../src/rl/prng';
-import { computeUpdatedElo, type EloMatchOutcome } from '../src/rl/trainer/eloLadder';
+import type { Glicko2Match, Glicko2Rating } from '../src/rl/glicko2';
 import type { TrainerSimEnv } from '../src/rl/trainer/types';
 import {
   AutoCurriculumRunner,
@@ -400,8 +400,7 @@ async function main(): Promise<void> {
   );
 
   const rng = new SeededPRNG(opts.seed);
-  const pbt = new PBTManager(opts.population, 12, opts.seed);
-  pbt.initPopulation(opts.seed);
+  const pbt = new PBTManager(opts.population, opts.seed, 12);
   pbt.seedMorphologies(morphProfile, false);
 
   const psi = new PSISampler();
@@ -482,6 +481,7 @@ async function main(): Promise<void> {
           contextRms,
           oppCount,
           iter,
+          singleAgentStage1,
         );
         const scenarios = Array.from({ length: opponents.length }, () =>
           psi.sample(() => rng.next(), true),
@@ -513,11 +513,14 @@ async function main(): Promise<void> {
 
       const results = await Promise.all(workerPromises);
       const trajectories: RolloutTrajectory[] = [];
-      const eloMatches: EloMatchOutcome[] = [];
+      const glickoMatches: Glicko2Match[] = [];
+      const daggerActive = daggerBeta > 0;
       let wins = 0;
       let losses = 0;
       let draws = 0;
       let doubleHits = 0;
+      let scriptedWins = 0;
+      let scriptedCount = 0;
       let iterSimSteps = 0;
       let tdRegretSum = 0;
       let tdCount = 0;
@@ -539,31 +542,49 @@ async function main(): Promise<void> {
           psi.recordOutcome(psiOut.scenario, psiOut.failed);
         }
         for (const oppOut of r.opponentOutcomes) {
-          pbt.recordMatchOutcome(agent, oppOut.key, oppOut.score);
-          eloMatches.push({
-            opponentElo: oppOut.opponentElo,
-            actualScore: oppOut.score,
-            weight: 1.0,
-          });
+          if (oppOut.key.startsWith('bot:')) {
+            scriptedCount += 1;
+            if (oppOut.score >= 0.75) scriptedWins += 1;
+          }
+          if (!daggerActive) {
+            pbt.recordMatchOutcome(agent, oppOut.key, oppOut.score);
+            const oppGlicko: Glicko2Rating = {
+              rating: oppOut.opponentElo,
+              rd: 80,
+              volatility: 0.06,
+              matchesPlayed: 12,
+            };
+            const discreteScore: 0 | 0.5 | 1 =
+              oppOut.score >= 0.75 ? 1 : oppOut.score <= 0.25 ? 0 : 0.5;
+            glickoMatches.push({
+              opponent: oppGlicko,
+              score: discreteScore,
+            });
+          }
         }
       }
 
-      if (eloMatches.length > 0) {
-        agent.elo = computeUpdatedElo(agent.elo, eloMatches);
-        if (agent.elo > agent.bestElo) {
-          agent.bestElo = agent.elo;
-        }
+      if (!daggerActive && glickoMatches.length > 0) {
+        pbt.updateAgentGlicko(agent, glickoMatches);
       }
 
       totalSimSteps += iterSimSteps;
       const merged = concatTrajectories(trajectories);
       const updater = getUpdater(agent.id, agent.params, agent.klCoef);
       updater.network.setParams(agent.params);
+      const effectiveLr = Math.max(
+        4e-5,
+        Math.min(1.5e-3, agent.hyperparams.learningRate * directives.lrScale),
+      );
+      const effectiveKl = Math.max(
+        0.005,
+        Math.min(0.035, agent.hyperparams.klTarget * directives.klTargetScale),
+      );
       const ppoStats = updater.update(merged, rewardWeights, {
-        learningRate: agent.hyperparams.learningRate,
+        learningRate: effectiveLr,
         entropyCoef: agent.hyperparams.entropyCoef,
         clipEps: agent.hyperparams.clipEps,
-        klTarget: agent.hyperparams.klTarget,
+        klTarget: effectiveKl,
         epochs: 3,
         chunkLength: 16,
         currentIteration: iterIdx,
@@ -577,23 +598,31 @@ async function main(): Promise<void> {
 
       const totalBouts = Math.max(1, wins + losses + draws + doubleHits);
       const winRate = wins / totalBouts;
+      const winRateVsScripted = scriptedCount > 0 ? scriptedWins / scriptedCount : winRate;
       const meanTDRegret = tdCount > 0 ? tdRegretSum / tdCount : 0;
+      const currentBest = pbt.getBestAgent();
 
       const stepRes = autoCurriculum.recordIteration({
         iteration: iter,
-        elo: pbt.getBestAgent().elo,
-        winRateVsScripted: winRate,
+        elo: currentBest.glicko.rating,
+        glicko: { ...currentBest.glicko },
+        winRateVsScripted,
         overallWinRate: winRate,
         meanTDRegret,
         evaluatedTask: autoCurriculum.sampleNextTask().task,
+        daggerActive,
       });
+
+      if (!daggerActive && currentBest.glicko.rd <= 115) {
+        pbt.recordPeakChampion(currentBest, iter);
+      }
 
       if (stepRes.autoForkTriggered && opts.population > 1) {
         pbt.forkAgentToPopulation(agent.id, false, iter);
       }
 
-      if (!singleAgentStage1 && iter % 12 === 0 && opts.population > 1) {
-        pbt.maybeExploitAndExplore(iter, true, false);
+      if (!singleAgentStage1 && !daggerActive && iter % 12 === 0 && opts.population > 1) {
+        pbt.maybeExploitAndExplore(iter, false, false);
       }
 
       const iterSec = Math.max(1e-3, (performance.now() - iterStart) / 1000);
@@ -642,7 +671,8 @@ async function main(): Promise<void> {
       allowEscalation: opts.allowEscalation,
       skillTier,
       iterationsTrained: opts.iters,
-      elo: Math.round(champion.elo),
+      elo: Math.round(champion.glicko.rating),
+      glicko: { ...champion.glicko },
       policyJSON,
       createdAt: Date.now(),
     };

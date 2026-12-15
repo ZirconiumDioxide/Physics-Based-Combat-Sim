@@ -25,9 +25,10 @@ import {
 } from '../src/sim/bioEconomics';
 import { WEAPON_LIST } from '../src/sim/equipment';
 import {
+  clampMorphology,
   cloneMorphology,
   computeMorphologyMetrics,
-  MORPHOLOGY_BOUNDS,
+  getMorphologyBounds,
   MORPHOLOGY_PRESET_LIST,
   MORPHOLOGY_PRESETS,
   type MorphologyPresetId,
@@ -121,15 +122,33 @@ export function MatchSetupDrawer({
     morphEditSide === 'red' ? state.redMorphology : state.blueMorphology;
   const activeMorphMetrics = morphEditSide === 'red' ? redMetrics : blueMetrics;
 
+  const activeMorphBounds = getMorphologyBounds(
+    Boolean(activeMorph.superhumanOverride),
+  );
+
   const updateActiveMorphField = (
-    key: keyof Omit<MorphologyProfile, 'presetId'>,
+    key: keyof Omit<MorphologyProfile, 'presetId' | 'superhumanOverride'>,
     val: number,
   ) => {
-    const next: MorphologyProfile = {
+    const next: MorphologyProfile = clampMorphology({
       ...activeMorph,
       presetId: undefined,
       [key]: val,
-    };
+    });
+    if (morphEditSide === 'red') {
+      onChangeRedMorphology(next);
+    } else {
+      onChangeBlueMorphology(next);
+    }
+  };
+
+  const toggleActiveMorphSuperhuman = () => {
+    const nextOverride = !activeMorph.superhumanOverride;
+    const next: MorphologyProfile = clampMorphology({
+      ...activeMorph,
+      presetId: undefined,
+      superhumanOverride: nextOverride,
+    });
     if (morphEditSide === 'red') {
       onChangeRedMorphology(next);
     } else {
@@ -567,6 +586,26 @@ export function MatchSetupDrawer({
                 </span>
               </div>
 
+              <label className="flex items-center justify-between gap-2 rounded border border-white/8 bg-[#171c25] px-2 py-1.5 text-[10px] text-slate-200 cursor-pointer">
+                <span className="flex flex-col">
+                  <span className="font-semibold text-amber-300">
+                    Superhuman / Non-Human Override
+                  </span>
+                  <span className="text-[9px] text-slate-400">
+                    {activeMorph.superhumanOverride
+                      ? 'Unlocks non-human size, strength & 40 ms reflexes'
+                      : 'Grounded human physiology (160–320 ms visual reflex)'}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-superhuman-override"
+                  checked={Boolean(activeMorph.superhumanOverride)}
+                  onChange={toggleActiveMorphSuperhuman}
+                  className="h-3.5 w-3.5 shrink-0 accent-amber-400 cursor-pointer"
+                />
+              </label>
+
               <div className="grid grid-cols-2 gap-x-3 gap-y-2">
                 {(
                   [
@@ -581,7 +620,7 @@ export function MatchSetupDrawer({
                     ['VO₂ Max', 'vo2Max', 1, 'vo2'],
                   ] as const
                 ).map(([label, key, step, unit]) => {
-                  const bounds = MORPHOLOGY_BOUNDS[key];
+                  const bounds = activeMorphBounds[key];
                   const val = activeMorph[key];
                   const tipTerm =
                     key === 'vo2Max'

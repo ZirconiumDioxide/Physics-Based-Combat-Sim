@@ -442,6 +442,7 @@ export class PBTManager {
     contextRms: RunningMeanStd,
     count: number,
     generation: number,
+    singleAgentStage1 = false,
   ): RL2OpponentSpec[] {
     interface Candidate {
       key: string;
@@ -471,8 +472,13 @@ export class PBTManager {
       });
     }
 
-    // Add PBT sibling peers when P > 1 and generation >= 1
-    if (this.agents.length > 1 && generation >= 1) {
+    // Add PBT sibling peers only when P > 1, generation >= 1, and NOT in Stage-1 single-agent focus
+    // (before Stage-1 auto-fork, sibling slots hold untrained random weights that would distort training & ratings).
+    if (
+      this.agents.length > 1 &&
+      generation >= 1 &&
+      !(singleAgentStage1 && !this.stage1Forked)
+    ) {
       for (const peer of this.agents) {
         if (peer.id === agent.id) continue;
         const peerNet = new RL2ActorCritic(DEFAULT_RL2_ARCH, 1, peer.params);
@@ -655,27 +661,37 @@ export class PBTManager {
   }
 
   /**
-   * Restores an agent's weights from the preserved peak-Elo Champion snapshot, halves LR,
-   * tightens KL target, and schedules a brief frozen-motor value-critic warm-up.
+   * Restores an agent's weights from the preserved peak-Elo Champion snapshot,
+   * optionally nudges LR/KL (when AutoCurriculum isn't already scaling them),
+   * widens Glicko-2 RD slightly so the restored weights re-evaluate cleanly,
+   * and schedules a brief frozen-motor value-critic warm-up.
    */
   public restoreAgentFromPeakChampion(
     agent: PBTAgentState,
     criticWarmupIters = 2,
+    mutateHyperparams = true,
   ): boolean {
     if (!this.peakChampionParams || this.peakChampionParams.length !== agent.params.length) {
       return false;
     }
     agent.params.set(this.peakChampionParams);
-    agent.hyperparams.learningRate = clamp(
-      agent.hyperparams.learningRate * 0.5,
-      5e-5,
-      1.5e-3,
-    );
-    agent.hyperparams.klTarget = clamp(
-      agent.hyperparams.klTarget * 0.65,
-      0.005,
-      0.035,
-    );
+    if (mutateHyperparams) {
+      agent.hyperparams.learningRate = clamp(
+        agent.hyperparams.learningRate * 0.8,
+        1e-4,
+        1.5e-3,
+      );
+      agent.hyperparams.klTarget = clamp(
+        agent.hyperparams.klTarget * 0.8,
+        0.008,
+        0.035,
+      );
+    }
+    // Widen RD modestly since weights jumped back to an earlier checkpoint
+    agent.glicko = {
+      ...agent.glicko,
+      rd: Math.min(140, Math.max(agent.glicko.rd, 95)),
+    };
     agent.freezeWarmupRemaining = Math.max(
       agent.freezeWarmupRemaining,
       Math.max(1, criticWarmupIters),

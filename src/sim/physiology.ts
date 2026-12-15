@@ -234,8 +234,11 @@ const REGION_VITAL_BLEED_FACTOR: Record<AnatomicalRegion, number> = {
 };
 
 export const JOINT_ROM_BOUNDS: Record<JointName, readonly [number, number]> = {
-  spine: [-0.75, 0.85],
-  neck: [-0.7, 0.7],
+  spine: [-0.55, 0.65],
+  thoracicSpine: [-0.45, 0.55],
+  neck: [-0.55, 0.65],
+  clavicleL: [-0.22, 0.42],
+  clavicleR: [-0.22, 0.42],
   shoulderL: [-2.65, 1.55],
   elbowL: [-2.45, 0.08],
   wristL: [-0.95, 0.95],
@@ -251,8 +254,11 @@ export const JOINT_ROM_BOUNDS: Record<JointName, readonly [number, number]> = {
 };
 
 export const JOINT_PEAK_SPEED_RAD_S: Record<JointName, number> = {
-  spine: 15.0,
+  spine: 14.0,
+  thoracicSpine: 15.0,
   neck: 16.0,
+  clavicleL: 16.0,
+  clavicleR: 16.0,
   shoulderL: 22.0,
   elbowL: 24.0,
   wristL: 28.0,
@@ -287,7 +293,10 @@ export function bodyPartToRegion(part: BodyPartName): AnatomicalRegion {
       return 'legL';
     case 'head':
       return 'head';
-    case 'torso':
+    case 'abdomen':
+    case 'chest':
+    case 'clavicleL':
+    case 'clavicleR':
     case 'pelvis':
     default:
       return 'torso';
@@ -296,10 +305,12 @@ export function bodyPartToRegion(part: BodyPartName): AnatomicalRegion {
 
 export function jointToRegion(joint: JointName): AnatomicalRegion {
   switch (joint) {
+    case 'clavicleR':
     case 'shoulderR':
     case 'elbowR':
     case 'wristR':
       return 'armR';
+    case 'clavicleL':
     case 'shoulderL':
     case 'elbowL':
     case 'wristL':
@@ -315,6 +326,7 @@ export function jointToRegion(joint: JointName): AnatomicalRegion {
     case 'neck':
       return 'head';
     case 'spine':
+    case 'thoracicSpine':
     default:
       return 'torso';
   }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AutoCurriculumRunner } from '../src/rl/v2/autoCurriculum';
+import { CONTEXT_DIM, PROPRIO_DIM } from '../src/rl/v2/factoredObs';
+import { RunningMeanStd } from '../src/rl/v2/normalizer';
 import { PBTManager } from '../src/rl/v2/pbtManager';
 import { computeCosineLearningRate } from '../src/rl/v2/ppo';
 import { ScriptedFighterController } from '../src/sim/controllers';
@@ -179,7 +181,7 @@ describe('Simulation Stability, Bioenergetics Calibration & RL Collapse Guardrai
     let maxAbsNeckRoll = 0;
     for (let i = 0; i < 480; i++) {
       world.stepPhysicsSubstep();
-      const qTorso = red.parts.torso.rotation();
+      const qTorso = red.parts.chest.rotation();
       const qHead = red.parts.head.rotation();
       const qRel = quatMultiply(quatConjugate(qTorso), qHead);
       // Extract local swing angles via rotated local up vector
@@ -218,7 +220,7 @@ describe('Simulation Stability, Bioenergetics Calibration & RL Collapse Guardrai
 
       const red = world.getFighterRig('red');
       const redWeapon = world.getWeaponRig('red');
-      const torsoHalf = red.partSpecs.torso.halfExtents ?? { x: 0.165, y: 0.21, z: 0.105 };
+      const torsoHalf = red.partSpecs.chest.halfExtents ?? { x: 0.165, y: 0.125, z: 0.105 };
 
       let deepPenetrationSamples = 0;
       let totalSamples = 0;
@@ -231,8 +233,8 @@ describe('Simulation Stability, Bioenergetics Calibration & RL Collapse Guardrai
         if (!wBody) continue;
         const wPos = wBody.translation();
         const wRot = wBody.rotation();
-        const tPos = red.parts.torso.translation();
-        const tRot = red.parts.torso.rotation();
+        const tPos = red.parts.chest.translation();
+        const tRot = red.parts.chest.rotation();
         const tRotInv = quatConjugate(tRot);
 
         // Sample points along the spear shaft from rear butt (-0.58m) to front grip (+0.45m)
@@ -498,4 +500,103 @@ describe('Simulation Stability, Bioenergetics Calibration & RL Collapse Guardrai
     expect(agent.hyperparams.learningRate).toBeLessThan(prevLr);
     expect(agent.freezeWarmupRemaining).toBeGreaterThanOrEqual(2);
   });
+
+  it('7. DAgger & provisional Glicko-2 ratings never poison peaks, teleport stages, false-fire on climbs, or loop rollbacks', () => {
+    const curriculum = new AutoCurriculumRunner({
+      targetIterations: 1000,
+      scriptedKickstartIters: 35,
+      fastStage1SingleAgent: true,
+      seed: 9110,
+    });
+
+    // 1. Iterations 1..10 with DAgger active and inflated win/rating must NOT lock peak, trigger guardrail, or leave Novice
+    for (let iter = 1; iter <= 10; iter++) {
+      const res = curriculum.recordIteration({
+        iteration: iter,
+        elo: 1000 + iter * 35, // Simulated DAgger inflation up to 1350
+        glicko: { rating: 1000 + iter * 35, rd: 95, volatility: 0.06, matchesPlayed: iter * 10 },
+        winRateVsScripted: 0.9,
+        overallWinRate: 0.9,
+        daggerActive: true,
+      });
+      expect(res.newStage).toBe('Novice');
+      expect(res.autoForkTriggered).toBe(false);
+      expect(res.stabilizationTriggered).toBe(false);
+    }
+    expect(curriculum.peakChampionElo).toBe(1000);
+    expect(curriculum.peakChampionIter).toBe(0);
+    expect(curriculum.guardrailActivations).toBe(0);
+
+    // 2. Provisional solo iteration (RD = 180 > 125) must NOT lock peak or promote
+    const provRes = curriculum.recordIteration({
+      iteration: 11,
+      elo: 1280,
+      glicko: { rating: 1280, rd: 180, volatility: 0.06, matchesPlayed: 6 },
+      winRateVsScripted: 0.85,
+      overallWinRate: 0.85,
+      daggerActive: false,
+    });
+    expect(provRes.newStage).toBe('Novice');
+    expect(curriculum.peakChampionElo).toBe(1000);
+
+    // 3. Rapid upward solo climb with established RD must advance at most 1 stage per iter and NEVER false-fire collapse guardrail
+    const climb1 = curriculum.recordIteration({
+      iteration: 12,
+      elo: 1140,
+      glicko: { rating: 1140, rd: 90, volatility: 0.06, matchesPlayed: 20 },
+      winRateVsScripted: 0.8,
+      overallWinRate: 0.75,
+      daggerActive: false,
+    });
+    expect(climb1.newStage).toBe('Adept'); // Single stage advance (never jumps straight to Veteran/Grandmaster)
+    expect(climb1.autoForkTriggered).toBe(true);
+    expect(climb1.stabilizationTriggered).toBe(false);
+
+    // Immediate next iter has huge rating jump (+140 over EMA) — must NOT false-fire collapse guardrail while climbing!
+    const climb2 = curriculum.recordIteration({
+      iteration: 13,
+      elo: 1300,
+      glicko: { rating: 1300, rd: 80, volatility: 0.06, matchesPlayed: 32 },
+      winRateVsScripted: 0.9,
+      overallWinRate: 0.85,
+      daggerActive: false,
+    });
+    expect(climb2.stabilizationTriggered).toBe(false);
+    expect(climb2.newStage).toBe('Adept'); // Respects minimum stage dwell time
+    expect(curriculum.peakChampionElo).toBe(1300);
+
+    // 4. Sustained drop below an unrepeatable peak triggers at most 2 restores, then re-anchors instead of looping forever
+    let restoreCount = 0;
+    for (let iter = 25; iter <= 140; iter += 5) {
+      const r = curriculum.recordIteration({
+        iteration: iter,
+        elo: 1160,
+        glicko: { rating: 1160, rd: 70, volatility: 0.06, matchesPlayed: 60 },
+        winRateVsScripted: 0.55,
+        overallWinRate: 0.5,
+        daggerActive: false,
+      });
+      if (r.shouldRestorePeakWeights) restoreCount += 1;
+    }
+    expect(restoreCount).toBe(2);
+    // After re-anchoring, peak is reset near 1160 so training continues normally without further rollbacks
+    expect(curriculum.peakChampionElo).toBeLessThanOrEqual(1200);
+
+    // 5. PBTManager restore with mutateHyperparams=false avoids double-halving LR when AutoCurriculum scales LR,
+    //    and Stage-1 single-agent PFSP excludes untrained sibling peers until auto-fork.
+    const pbt = new PBTManager(3, 9111);
+    const ag = pbt.agents[0];
+    const stage1Opps = pbt.selectPFSPOpponents(ag, new RunningMeanStd(PROPRIO_DIM), new RunningMeanStd(CONTEXT_DIM), 12, 5, true);
+    expect(stage1Opps.every((o) => o.kind === 'held_out')).toBe(true);
+
+    ag.elo = 1260;
+    ag.glicko.rating = 1260;
+    ag.glicko.rd = 75;
+    pbt.recordPeakChampion(ag, 30);
+    const origLr = ag.hyperparams.learningRate;
+    expect(pbt.restoreAgentFromPeakChampion(ag, 2, false)).toBe(true);
+    expect(ag.hyperparams.learningRate).toBe(origLr);
+    expect(ag.glicko.rd).toBeGreaterThanOrEqual(95);
+  });
 });
+

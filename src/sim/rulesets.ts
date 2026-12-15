@@ -41,7 +41,10 @@ export const RULESETS: Record<RulesetId, Ruleset> = {
     armored: true,
     armorMap: {
       head: 0.94,
-      torso: 0.95,
+      chest: 0.95,
+      abdomen: 0.88,
+      clavicleL: 0.9,
+      clavicleR: 0.9,
       upperArmL: 0.82,
       upperArmR: 0.82,
       thighL: 0.78,

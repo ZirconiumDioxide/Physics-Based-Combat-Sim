@@ -96,6 +96,8 @@ export interface IterationObservation {
   overallWinRate: number; // [0..1]
   meanTDRegret?: number;
   evaluatedTask?: TaskSpec;
+  /** True while DAgger expert-action blending (beta > 0) is active during rollout collection. */
+  daggerActive?: boolean;
 }
 
 export interface AutoCurriculumSnapshot {
@@ -252,6 +254,8 @@ export class AutoCurriculumRunner {
   private lastElo = 1000;
   private rollingElo = 1000;
   private rollingEloInitialized = false;
+  private rollingScriptedWinRate = 0;
+  private rollingWinRateInitialized = false;
   public peakChampionElo = 1000;
   public peakChampionIter = 0;
   public peakChampionPolicy: RL2PolicyJSON | null = null;
@@ -259,6 +263,7 @@ export class AutoCurriculumRunner {
   private guardrailLrScale = 1.0;
   private guardrailKlScale = 1.0;
   private lastGuardrailIter = -999;
+  private restoresForCurrentPeak = 0;
   public stage1Forked = false;
   private emittedMilestoneIndices = new Set<number>();
   private emittedTiers: SkillTier[] = [];
@@ -515,45 +520,80 @@ export class AutoCurriculumRunner {
     emittedCheckpoints: CharacterProfile[];
   } {
     this.currentIteration = Math.max(this.currentIteration, obs.iteration);
-    this.lastElo = obs.elo;
+    const daggerActive = Boolean(obs.daggerActive);
+    const glickoRd = obs.glicko?.rd;
+    // When Glicko-2 RD is supplied, wait until RD <= 115 so provisional 1-iteration luck never poisons peaks or guardrails.
+    const ratingReliable = !daggerActive && (glickoRd === undefined || glickoRd <= 115);
 
-    // Update rolling eval Elo EMA (smoothing 0.35 after first reading)
-    if (!this.rollingEloInitialized) {
-      this.rollingElo = obs.elo;
-      this.rollingEloInitialized = true;
-    } else {
-      this.rollingElo = this.rollingElo * 0.65 + obs.elo * 0.35;
+    if (!daggerActive) {
+      this.lastElo = obs.elo;
+      // Update rolling eval Elo EMA (smoothing 0.35 after first solo reading)
+      if (!this.rollingEloInitialized) {
+        this.rollingElo = obs.elo;
+        this.rollingEloInitialized = true;
+      } else {
+        this.rollingElo = this.rollingElo * 0.65 + obs.elo * 0.35;
+      }
+      if (!this.rollingWinRateInitialized) {
+        this.rollingScriptedWinRate = obs.winRateVsScripted;
+        this.rollingWinRateInitialized = true;
+      } else {
+        this.rollingScriptedWinRate =
+          this.rollingScriptedWinRate * 0.6 + obs.winRateVsScripted * 0.4;
+      }
     }
 
-    // Separate Peak-Elo Champion preservation
-    if (obs.elo > this.peakChampionElo) {
+    // Separate Peak-Elo Champion preservation (only for genuine post-DAgger, non-provisional ratings)
+    if (ratingReliable && obs.elo > this.peakChampionElo) {
       this.peakChampionElo = obs.elo;
       this.peakChampionIter = this.currentIteration;
+      this.restoresForCurrentPeak = 0;
       if (buildPolicyJSON) {
         this.peakChampionPolicy = buildPolicyJSON(this.stage);
       }
-      // Gently relax KL tightening once policy surpasses previous peak
+      // Gently relax guardrail dampening once policy surpasses previous peak
       this.guardrailKlScale = Math.min(1.0, this.guardrailKlScale * 1.05);
+      this.guardrailLrScale = Math.min(1.0, this.guardrailLrScale * 1.1);
     }
 
     // Automatic Elo-Collapse Stabilization Guardrail:
-    // If rolling eval Elo drops > 50 points below peak Champion Elo, tighten klTarget,
-    // halve LR scale, and request peak-weight restore with brief value-critic warm-up!
+    // Require a genuine post-DAgger peak AND both current Elo and rolling EMA to be >50 below peak
+    // (prevents lagged-EMA false positives while climbing, and prevents infinite rollback loops).
     let stabilizationTriggered = false;
     let shouldRestorePeakWeights = false;
     let criticWarmupIters = 0;
     const eloDropFromPeak = this.peakChampionElo - this.rollingElo;
+    const instantDropFromPeak = this.peakChampionElo - obs.elo;
+    const guardrailCooldown = Math.min(40, 10 + this.guardrailActivations * 6);
+    const kickstartHorizon = Math.max(0, this.config.scriptedKickstartIters ?? 35);
     if (
+      ratingReliable &&
+      this.currentIteration > kickstartHorizon &&
+      this.peakChampionIter > 0 &&
+      this.currentIteration > this.peakChampionIter &&
       eloDropFromPeak > 50 &&
-      this.currentIteration - this.lastGuardrailIter >= 6
+      instantDropFromPeak > 50 &&
+      this.currentIteration - this.lastGuardrailIter >= guardrailCooldown
     ) {
-      stabilizationTriggered = true;
-      shouldRestorePeakWeights = true;
-      criticWarmupIters = 2;
-      this.guardrailActivations += 1;
-      this.lastGuardrailIter = this.currentIteration;
-      this.guardrailLrScale = Math.max(0.25, this.guardrailLrScale * 0.5);
-      this.guardrailKlScale = Math.max(0.45, this.guardrailKlScale * 0.65);
+      if (this.restoresForCurrentPeak >= 2) {
+        // Re-anchor peak baseline if two restores to the same snapshot could not hold
+        // (e.g. opponent pool strengthened via PFSP), preventing an infinite rollback loop.
+        this.peakChampionElo = Math.max(this.rollingElo, obs.elo);
+        this.peakChampionIter = this.currentIteration;
+        this.restoresForCurrentPeak = 0;
+        this.guardrailLrScale = Math.min(1.0, Math.max(0.5, this.guardrailLrScale * 1.25));
+      } else {
+        stabilizationTriggered = true;
+        shouldRestorePeakWeights = true;
+        criticWarmupIters = 2;
+        this.guardrailActivations += 1;
+        this.restoresForCurrentPeak += 1;
+        this.lastGuardrailIter = this.currentIteration;
+        this.guardrailLrScale = Math.max(0.35, this.guardrailLrScale * 0.5);
+        this.guardrailKlScale = Math.max(0.5, this.guardrailKlScale * 0.65);
+        // Reset EMA baseline to peak after restoring peak weights so it requires fresh post-restore evidence.
+        this.rollingElo = this.peakChampionElo;
+      }
     }
 
     const prog = this.getProgressFraction();
@@ -565,12 +605,23 @@ export class AutoCurriculumRunner {
     const prevStageIdx = this.stageIdx;
     let autoForkTriggered = false;
 
-    // Single-Agent Stage 1 -> Auto-Fork PBT competence gate:
-    // Fork Agent 0 across all P PBT slots once winRateVsScripted >= 70% OR iter >= kickstartIters + 80 (or stage floor)
+    // Competence-gated stage transitions (strictly at most one stage per iteration via else-if,
+    // never triggered by DAgger-assisted rollouts or unverified provisional ratings).
     const forkIterFloor = (this.config.scriptedKickstartIters ?? 35) + 80;
+    const minStageDwell = Math.min(
+      8,
+      Math.max(1, Math.floor(this.config.targetIterations * 0.02)),
+    );
+    const stageDwell = this.currentIteration - this.stageEnteredIter;
+
     if (this.stageIdx === 0) {
-      const passedCompetence = obs.winRateVsScripted >= 0.7;
-      const passedIterGate = this.currentIteration >= forkIterFloor || prog >= 0.15;
+      const passedCompetence =
+        !daggerActive &&
+        stageDwell >= minStageDwell &&
+        this.rollingScriptedWinRate >= 0.7 &&
+        (glickoRd === undefined || glickoRd <= 125);
+      const passedIterGate =
+        !daggerActive && (this.currentIteration >= forkIterFloor || prog >= 0.15);
       if (passedCompetence || passedIterGate) {
         this.stageIdx = 1;
         this.stageEnteredIter = this.currentIteration;
@@ -579,15 +630,24 @@ export class AutoCurriculumRunner {
           autoForkTriggered = true;
         }
       }
-    }
-    if (this.stageIdx === 1) {
-      if ((obs.elo >= 1120 && obs.overallWinRate >= 0.55) || prog >= 0.4) {
+    } else if (this.stageIdx === 1) {
+      const passedCompetence =
+        !daggerActive &&
+        stageDwell >= minStageDwell &&
+        obs.elo >= 1120 &&
+        obs.overallWinRate >= 0.55 &&
+        (glickoRd === undefined || glickoRd <= 105);
+      if (passedCompetence || prog >= 0.4) {
         this.stageIdx = 2;
         this.stageEnteredIter = this.currentIteration;
       }
-    }
-    if (this.stageIdx === 2) {
-      if (obs.elo >= 1220 || prog >= 0.72) {
+    } else if (this.stageIdx === 2) {
+      const passedCompetence =
+        !daggerActive &&
+        stageDwell >= minStageDwell &&
+        obs.elo >= 1220 &&
+        (glickoRd === undefined || glickoRd <= 95);
+      if (passedCompetence || prog >= 0.72) {
         this.stageIdx = 3;
         this.stageEnteredIter = this.currentIteration;
       }
@@ -687,6 +747,8 @@ export class AutoCurriculumRunner {
     this.lastElo = 1000;
     this.rollingElo = 1000;
     this.rollingEloInitialized = false;
+    this.rollingScriptedWinRate = 0;
+    this.rollingWinRateInitialized = false;
     this.peakChampionElo = 1000;
     this.peakChampionIter = 0;
     this.peakChampionPolicy = null;
@@ -694,6 +756,7 @@ export class AutoCurriculumRunner {
     this.guardrailLrScale = 1.0;
     this.guardrailKlScale = 1.0;
     this.lastGuardrailIter = -999;
+    this.restoresForCurrentPeak = 0;
     this.stage1Forked = false;
     this.emittedMilestoneIndices.clear();
     this.emittedTiers = [];

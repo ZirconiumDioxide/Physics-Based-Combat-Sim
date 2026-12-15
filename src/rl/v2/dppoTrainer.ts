@@ -480,8 +480,12 @@ export class DPPOTrainer {
       paramCount: this.paramCount,
       activeStage: this.generation < 2 ? 'warm_start' : 'league_self_play',
       activeTerrainStage: this.getActiveTerrainStage(),
-      effectiveShapingWeight: this.getEffectiveShapingWeight(),
-      effectiveFullBodyUnlock: this.getEffectiveFullBodyUnlock(),
+      effectiveShapingWeight: this.config.autoCurriculumEnabled
+        ? acSnap.directives.shapingWeight
+        : this.getEffectiveShapingWeight(),
+      effectiveFullBodyUnlock: this.config.autoCurriculumEnabled
+        ? acSnap.directives.fullBodyUnlock
+        : this.getEffectiveFullBodyUnlock(),
       stepsPerSec: Math.round(this.stepsPerSec),
       boutsPerSec: Number(this.boutsPerSec.toFixed(1)),
       totalSimSteps: this.totalSimSteps,
@@ -913,6 +917,7 @@ export class DPPOTrainer {
         this.contextRms,
         4,
         this.generation,
+        singleAgentStage1,
       );
       const psiProb = directives
         ? directives.psiProbability
@@ -1089,55 +1094,59 @@ export class DPPOTrainer {
     this.lastUpdateStats = learnerResp.stats;
 
     const epDenom = Math.max(1, totalEpisodes);
-    if (oppOutcomesAll.length > 0) {
-      const glickoMatches: Glicko2Match[] = oppOutcomesAll.map((oo) => {
-        this.pbt.recordMatchOutcome(agent, oo.key, oo.score);
-        const oppGlicko: Glicko2Rating = {
-          rating: oo.opponentElo,
-          rd: 80,
-          volatility: 0.06,
-          matchesPlayed: 12,
-        };
-        const discreteScore: 0 | 0.5 | 1 =
-          oo.score >= 0.75 ? 1 : oo.score <= 0.25 ? 0 : 0.5;
-        return {
-          opponent: oppGlicko,
-          score: discreteScore,
-        };
-      });
-      this.pbt.updateAgentGlicko(agent, glickoMatches);
-    } else {
-      const actualScore = clamp(
-        (totalWins + 0.5 * totalDraws + 0.35 * totalDoubles) / epDenom,
-        0,
-        1,
-      );
-      const oppEloAvg =
-        this.pbt.hof.length > 0
-          ? Math.max(1060, this.pbt.getBestAgent().glicko.rating - 15)
-          : 1050;
-      const discreteScore: 0 | 0.5 | 1 =
-        actualScore >= 0.65 ? 1 : actualScore <= 0.35 ? 0 : 0.5;
-      this.pbt.updateAgentGlicko(agent, [
-        {
-          opponent: {
-            rating: oppEloAvg,
-            rd: 90,
+    const daggerActive = daggerBeta > 0;
+    // Only update Glicko-2 & PFSP win-rate tables on pure solo neural rollouts (never during DAgger expert blending)
+    if (!daggerActive) {
+      if (oppOutcomesAll.length > 0) {
+        const glickoMatches: Glicko2Match[] = oppOutcomesAll.map((oo) => {
+          this.pbt.recordMatchOutcome(agent, oo.key, oo.score);
+          const oppGlicko: Glicko2Rating = {
+            rating: oo.opponentElo,
+            rd: 80,
             volatility: 0.06,
-            matchesPlayed: 10,
+            matchesPlayed: 12,
+          };
+          const discreteScore: 0 | 0.5 | 1 =
+            oo.score >= 0.75 ? 1 : oo.score <= 0.25 ? 0 : 0.5;
+          return {
+            opponent: oppGlicko,
+            score: discreteScore,
+          };
+        });
+        this.pbt.updateAgentGlicko(agent, glickoMatches);
+      } else {
+        const actualScore = clamp(
+          (totalWins + 0.5 * totalDraws + 0.35 * totalDoubles) / epDenom,
+          0,
+          1,
+        );
+        const oppEloAvg =
+          this.pbt.hof.length > 0
+            ? Math.max(1060, this.pbt.getBestAgent().glicko.rating - 15)
+            : 1050;
+        const discreteScore: 0 | 0.5 | 1 =
+          actualScore >= 0.65 ? 1 : actualScore <= 0.35 ? 0 : 0.5;
+        this.pbt.updateAgentGlicko(agent, [
+          {
+            opponent: {
+              rating: oppEloAvg,
+              rd: 90,
+              volatility: 0.06,
+              matchesPlayed: 10,
+            },
+            score: discreteScore,
           },
-          score: discreteScore,
-        },
-      ]);
+        ]);
+      }
     }
 
     this.generation += 1;
     this.totalSimSteps += totalSimStepsIter;
     this.totalBouts += totalEpisodes;
 
-    // 5. Periodic HoF archive & PBT Exploit/Explore (every 8 iterations)
+    // 5. Periodic HoF archive & PBT Exploit/Explore (every 8 iterations, after Stage-1 fork)
     const bestAgent = this.pbt.getBestAgent();
-    if (this.generation === 1 || this.generation % 4 === 0) {
+    if (!daggerActive && (this.pbt.hof.length === 0 || this.generation % 4 === 0)) {
       this.pbt.addHoFSnapshot({
         id: `rl2-hof-g${this.generation}`,
         generation: this.generation,
@@ -1148,11 +1157,14 @@ export class DPPOTrainer {
       });
     }
 
-    const exploitEv = this.pbt.maybeExploitAndExplore(
-      this.generation,
-      true,
-      this.config.coEvolveMorphology,
-    );
+    const exploitEv =
+      !singleAgentStage1 && !daggerActive
+        ? this.pbt.maybeExploitAndExplore(
+            this.generation,
+            this.config.coEvolveMorphology,
+            this.config.coEvolveMorphology,
+          )
+        : null;
     if (exploitEv) {
       const dstAgent = this.pbt.agents[exploitEv.replacedAgentId];
       if (dstAgent) {
@@ -1186,26 +1198,40 @@ export class DPPOTrainer {
 
     // 6. Auto-Curriculum & PLR Regret Update + Stage-1 Auto-Fork PBT + Skill-Tier Milestones
     const winFrac = totalWins / epDenom;
+    let scriptedWins = 0;
+    let scriptedCount = 0;
+    for (const oo of oppOutcomesAll) {
+      if (oo.key.startsWith('bot:')) {
+        scriptedCount += 1;
+        if (oo.score >= 0.75) scriptedWins += 1;
+      }
+    }
+    const winRateVsScripted = scriptedCount > 0 ? scriptedWins / scriptedCount : winFrac;
+
     const acRes = this.autoCurriculum.recordIteration(
       {
         iteration: this.generation,
         elo: bestAgent.glicko.rating,
         glicko: { ...bestAgent.glicko },
-        winRateVsScripted: winFrac,
+        winRateVsScripted,
         overallWinRate: winFrac,
         meanTDRegret: this.lastMeanTDRegret,
         evaluatedTask: sampledPLR?.task,
+        daggerActive,
       },
       (tier: SkillTier) =>
         this.buildBestPolicyJSON(
           `${this.config.characterName ?? 'Aegis Apprentice'} (${tier})`,
         ),
     );
-    this.pbt.recordPeakChampion(bestAgent, this.generation);
+    if (!daggerActive && bestAgent.glicko.rd <= 115) {
+      this.pbt.recordPeakChampion(bestAgent, this.generation);
+    }
     if (acRes.stabilizationTriggered && acRes.shouldRestorePeakWeights) {
       const restored = this.pbt.restoreAgentFromPeakChampion(
         agent,
         acRes.criticWarmupIters,
+        !acEnabled,
       );
       if (restored) {
         const cloneBuf = new Float32Array(agent.params);
